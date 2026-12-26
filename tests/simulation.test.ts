@@ -90,15 +90,20 @@ describe('GameSimulation', () => {
     advanceSeconds(sim, 7.5);
     expect(sim.getState().weaponTier === 'ak47' || sim.getState().weaponTier === 'minigun').toBe(true);
 
-    // 3. Grab second Yellow reinforcement strip briefly, then finish combat lane
+    // 3. Grab second Yellow reinforcement strip briefly, then finish combat lane across the longer bridge
     sim.setTargetX(TRACK_X.yellow);
-    advanceSeconds(sim, 2.8);
-    sim.setTargetX(-2.6);
-    advanceSeconds(sim, 14);
+    advanceSeconds(sim, 3.2);
+    sim.setTargetX(-2.2);
+    advanceSeconds(sim, 8.5);
+    sim.setTargetX(TRACK_X.blue);
+    advanceSeconds(sim, 4.0);
+    sim.setTargetX(-2.2);
+    advanceSeconds(sim, 16);
 
     const state = sim.getState();
     expect(state.phase).toBe('victory');
-    expect(state.score).toBeGreaterThan(1500);
+    expect(state.stageLength).toBeGreaterThanOrEqual(350);
+    expect(state.score).toBeGreaterThan(2000);
     expect(Number.isInteger(state.score)).toBe(true);
 
     // Advance to Stage 2 preserving cumulative score

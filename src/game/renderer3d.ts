@@ -1094,7 +1094,8 @@ export class BridgeRenderer3D {
     deck.position.set(bridgeCenterX, -0.66, -totalLen / 2 + 12);
     this.stageRoot.add(deck);
 
-    // Full-width road surface beneath layout tracks
+    // Full-width road surface beneath layout tracks (repeat scaled to bridge length)
+    this.roadTex.repeat.set(1, Math.max(34, Math.round(totalLen / 8.2)));
     const roadGeo = new THREE.PlaneGeometry(bridgeWidth, totalLen);
     const roadMat = new THREE.MeshStandardMaterial({ map: this.roadTex, roughness: 0.85 });
     const roadPlane = new THREE.Mesh(roadGeo, roadMat);
@@ -1201,7 +1202,7 @@ export class BridgeRenderer3D {
     const towerLegGeo = new THREE.BoxGeometry(0.68, 9.4, 0.78);
     const towerBeamGeo = new THREE.BoxGeometry(bridgeWidth + 1.6, 0.75, 0.78);
     const cableGeo = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
-    for (const tz of [-72, -154, -228]) {
+    for (let tz = -72; tz > -(state.stageLength - 22); tz -= 82) {
       const legL = new THREE.Mesh(towerLegGeo, towerMat);
       legL.position.set(BRIDGE_MIN_X - 0.4, 4.5, tz);
       const legR = new THREE.Mesh(towerLegGeo, towerMat);
@@ -1266,7 +1267,7 @@ export class BridgeRenderer3D {
   }
 
   private buildEnvironmentScenery(env: StageEnvironment, stageLength: number, baseColor: number): void {
-    const count = 16;
+    const count = Math.max(16, Math.round(stageLength / 18));
     const dummy = new THREE.Object3D();
 
     if (env === 'ocean_bridge') {

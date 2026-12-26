@@ -284,7 +284,7 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const environment = ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
   const pathLayout = LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
   const forwardSpeed = Number((10.4 + (stage - 1) * 0.24).toFixed(2));
-  const length = 236 + Math.min(stage - 1, 7) * 14;
+  const length = 356 + Math.min(stage - 1, 7) * 18;
 
   const t1 = getTrackXsForLayout(pathLayout, 1);
   const t2 = getTrackXsForLayout(pathLayout, 2);
@@ -293,13 +293,17 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const c2 = getCombatCenterForLayout(pathLayout, 2, 'main');
   const c2Alt = getCombatCenterForLayout(pathLayout, 2, 'alt');
 
+  const track3End = Math.min(-292, -(length - 64));
   const trackSegments: TrackSegment[] = [
     { track: 'blue', x: t1.blue, zStart: 8, zEnd: -102 },
     { track: 'yellow', x: t1.yellow, zStart: 8, zEnd: -102 },
     { track: 'cyan', x: t1.cyan, zStart: 8, zEnd: -102 },
-    { track: 'blue', x: t2.blue, zStart: -102, zEnd: -170 },
-    { track: 'yellow', x: t2.yellow, zStart: -102, zEnd: -170 },
-    { track: 'cyan', x: t2.cyan, zStart: -102, zEnd: -170 },
+    { track: 'blue', x: t2.blue, zStart: -102, zEnd: -206 },
+    { track: 'yellow', x: t2.yellow, zStart: -102, zEnd: -206 },
+    { track: 'cyan', x: t2.cyan, zStart: -102, zEnd: -206 },
+    { track: 'blue', x: t1.blue, zStart: -206, zEnd: track3End },
+    { track: 'yellow', x: t1.yellow, zStart: -206, zEnd: track3End },
+    { track: 'cyan', x: t1.cyan, zStart: -206, zEnd: track3End },
   ];
 
   const gateHpBlue = 2 + Math.floor((stage - 1) * 0.5);
@@ -313,15 +317,21 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     createGate(`s${stage}_gate_blue_2`, 'blue', t2.blue, -120, Math.round(10 * scale)),
     createGate(`s${stage}_gate_yellow_2`, 'yellow', t2.yellow, -124, Math.round(28 * scale)),
     createGate(`s${stage}_gate_cyan_2`, 'cyan', t2.cyan, -130, Math.round(65 * scale)),
+    createGate(`s${stage}_gate_blue_3`, 'blue', t1.blue, -224, Math.round(18 * scale)),
+    createGate(`s${stage}_gate_yellow_3`, 'yellow', t1.yellow, -230, Math.round(42 * scale)),
+    createGate(`s${stage}_gate_cyan_3`, 'cyan', t1.cyan, -238, Math.round(88 * scale)),
   ];
 
   const tiles: TileEntity[] = [
     ...createTileStrip(`s${stage}_b1`, 'blue', t1.blue, -20, 12, 3.0, (i) => (i >= 8 ? 2 : 1)),
     ...createTileStrip(`s${stage}_y1`, 'yellow', t1.yellow, -29, 10, 3.2, (i) => (i % 2 === 1 ? 2 : 1)),
     ...createTileStrip(`s${stage}_c1`, 'cyan', t1.cyan, -37, 9, 3.4, () => 2),
-    ...createTileStrip(`s${stage}_b2`, 'blue', t2.blue, -125, 8, 3.2, (i) => (i % 2 === 0 ? 2 : 1)),
-    ...createTileStrip(`s${stage}_y2`, 'yellow', t2.yellow, -130, 8, 3.2, () => 2),
-    ...createTileStrip(`s${stage}_c2`, 'cyan', t2.cyan, -136, 7, 3.4, () => 2),
+    ...createTileStrip(`s${stage}_b2`, 'blue', t2.blue, -125, 10, 3.2, (i) => (i % 2 === 0 ? 2 : 1)),
+    ...createTileStrip(`s${stage}_y2`, 'yellow', t2.yellow, -130, 10, 3.2, () => 2),
+    ...createTileStrip(`s${stage}_c2`, 'cyan', t2.cyan, -136, 9, 3.4, () => 2),
+    ...createTileStrip(`s${stage}_b3`, 'blue', t1.blue, -229, 9, 3.2, (i) => (i % 2 === 0 ? 2 : 1)),
+    ...createTileStrip(`s${stage}_y3`, 'yellow', t1.yellow, -236, 9, 3.2, () => 2),
+    ...createTileStrip(`s${stage}_c3`, 'cyan', t1.cyan, -244, 8, 3.4, () => 2),
   ];
 
   // Paired choice / shoot-to-pump multiplier gates positioned in active combat lanes
@@ -376,29 +386,56 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
       consumed: false,
       hitFlash: 0,
     },
+    {
+      id: `s${stage}_mg_3_left`,
+      x: mathGateLeftX,
+      z: -256,
+      width: 2.35,
+      mode: 'add',
+      value: 3,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(14 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
+    {
+      id: `s${stage}_mg_3_right`,
+      x: mathGateRightX,
+      z: -256,
+      width: 2.35,
+      mode: 'mul',
+      value: 2,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(52 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
   ];
 
   const barrels: BarrelEntity[] = [
     { id: `s${stage}_barrel_1`, x: c1, z: -47, radius: 0.6, hp: Math.round(5 * scale), maxHp: Math.round(5 * scale), exploded: false, hitFlash: 0 },
     { id: `s${stage}_barrel_2`, x: c1Alt, z: -79, radius: 0.6, hp: Math.round(9 * scale), maxHp: Math.round(9 * scale), exploded: false, hitFlash: 0 },
-    { id: `s${stage}_barrel_3`, x: c2, z: -169, radius: 0.6, hp: Math.round(14 * scale), maxHp: Math.round(14 * scale), exploded: false, hitFlash: 0 },
-    { id: `s${stage}_barrel_4`, x: 0.2, z: -(length - 25), radius: 0.6, hp: Math.round(16 * scale), maxHp: Math.round(16 * scale), exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_3`, x: c2, z: -176, radius: 0.6, hp: Math.round(14 * scale), maxHp: Math.round(14 * scale), exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_4`, x: c1Alt, z: -268, radius: 0.6, hp: Math.round(16 * scale), maxHp: Math.round(16 * scale), exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_5`, x: 0.2, z: -(length - 28), radius: 0.6, hp: Math.round(18 * scale), maxHp: Math.round(18 * scale), exploded: false, hitFlash: 0 },
   ];
 
   const akHp = Math.round(24 * scale);
   const minigunHp = Math.round(124 * scale);
   const tankHp = Math.round(234 * scale);
+  const chestHp = Math.round(280 * scale);
 
   const pedestals: PedestalEntity[] = [
     { id: `s${stage}_ped_ak47`, x: c1, z: -62, radius: 1.0, reward: 'ak47', hp: akHp, maxHp: akHp, broken: false, hitFlash: 0 },
-    { id: `s${stage}_ped_minigun`, x: c2 - 0.9, z: -146, radius: 1.05, reward: 'minigun', hp: minigunHp, maxHp: minigunHp, broken: false, hitFlash: 0 },
-    { id: `s${stage}_ped_tank`, x: c2 + 1.3, z: -158, radius: 1.1, reward: 'minitank', hp: tankHp, maxHp: tankHp, broken: false, hitFlash: 0 },
+    { id: `s${stage}_ped_minigun`, x: c2 - 0.9, z: -152, radius: 1.05, reward: 'minigun', hp: minigunHp, maxHp: minigunHp, broken: false, hitFlash: 0 },
+    { id: `s${stage}_ped_tank`, x: c2 + 1.3, z: -166, radius: 1.1, reward: 'minitank', hp: tankHp, maxHp: tankHp, broken: false, hitFlash: 0 },
+    { id: `s${stage}_ped_chest`, x: c1, z: -288, radius: 1.1, reward: 'chest', hp: chestHp, maxHp: chestHp, broken: false, hitFlash: 0 },
   ];
 
   const safeHp = Math.round(280 * scale);
   const barricadeHp = Math.round(58 * scale);
   const obstacles: ObstacleEntity[] = [
-    createSafeObstacle(`s${stage}_safe_1`, c2, -184, safeHp),
+    createSafeObstacle(`s${stage}_safe_1`, c2, -192, safeHp),
   ];
 
   // Slow, single-step obstacle & enemy escalation across Stages 1..8+
@@ -414,29 +451,29 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   }
   if (stage >= 4) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_2`, c2 + 1.0, -138, 2.3, Math.round(barricadeHp * 1.25))
+      createBarricade(`s${stage}_bar_2`, c2 + 1.0, -142, 2.3, Math.round(barricadeHp * 1.25))
     );
   }
   if (stage >= 5) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -176, -3.2, 3.5, 2.4 + stage * 0.14)
+      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -200, -3.2, 3.5, 2.4 + stage * 0.14)
     );
   }
   if (stage >= 6) {
     obstacles.push(
-      createSafeObstacle(`s${stage}_safe_2`, -c2 * 0.5, -(length - 44), Math.round(safeHp * 0.72))
+      createSafeObstacle(`s${stage}_safe_2`, -c2 * 0.5, -262, Math.round(safeHp * 0.72))
     );
   }
   if (stage >= 7) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_3`, c1Alt, -72, 2.4, Math.round(barricadeHp * 1.35)),
-      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 36), -3.4, 3.7, 2.9 + stage * 0.14)
+      createBarricade(`s${stage}_bar_3`, c1Alt, -118, 2.4, Math.round(barricadeHp * 1.35)),
+      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 44), -3.4, 3.7, 2.9 + stage * 0.14)
     );
   }
   if (stage >= 8) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_4`, 0.2, -(length - 56), 2.6, Math.round(barricadeHp * 1.5)),
-      createSpikeCrusher(`s${stage}_spikes_4`, c2Alt, -132, -3.3, 3.6, 3.5)
+      createBarricade(`s${stage}_bar_4`, 0.2, -(length - 70), 2.6, Math.round(barricadeHp * 1.5)),
+      createSpikeCrusher(`s${stage}_spikes_4`, c2Alt, -296, -3.3, 3.6, 3.5)
     );
   }
 
@@ -453,31 +490,35 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     ...createGruntCluster(`s${stage}_h1`, c1, -49, 2, 3, gruntHpEarly, 1.65 + stage * 0.08),
     ...createGruntCluster(`s${stage}_h2`, c1Alt, -81, 3, 4, gruntHpMid, 1.8 + stage * 0.08),
     makeBoss(`s${stage}_boss_1`, c1, -102, boss1Hp, 2.15 + stage * 0.08, 1.35, 0),
-    ...createGruntCluster(`s${stage}_h3`, c2Alt, -112, 3, 5, gruntHpMid, 1.9 + stage * 0.08),
-    ...createGruntCluster(`s${stage}_h4`, c2, -171, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
-    makeBoss(`s${stage}_boss_2`, -1.6, -198, boss2Hp, 2.25 + stage * 0.09, 1.45, 1.4, true),
-    makeBoss(`s${stage}_boss_3`, 0.2, -(length - 16), boss3Hp, 2.25 + stage * 0.1, 1.55, 2.5, true),
-    ...createGruntCluster(`s${stage}_h5`, 0.2, -(length - 27), 3, 6, gruntHpLate, 2.05 + stage * 0.09, true),
+    ...createGruntCluster(`s${stage}_h3`, c2Alt, -118, 3, 5, gruntHpMid, 1.9 + stage * 0.08),
+    ...createGruntCluster(`s${stage}_h4`, c2, -178, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
+    makeBoss(`s${stage}_boss_2`, -1.6, -210, boss2Hp, 2.25 + stage * 0.09, 1.45, 1.4, true),
+    ...createGruntCluster(`s${stage}_h5`, c1Alt, -270, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
+    makeBoss(`s${stage}_boss_3`, 0.2, -(length - 18), boss3Hp, 2.25 + stage * 0.1, 1.55, 2.5, true),
+    ...createGruntCluster(`s${stage}_h6`, 0.2, -(length - 34), 3, 6, gruntHpLate, 2.05 + stage * 0.09, true),
   ];
 
-  // Gradually introduce Armored Brutes stage by stage
+  // Gradually introduce Armored Brutes & extra late bridge wave across long stages
+  if (stage >= 4) {
+    enemies.push(...createGruntCluster(`s${stage}_h_ext`, c1, -(length - 102), 3, 5, gruntHpLate, 2.0 + stage * 0.08, true));
+  }
   if (stage >= 2) {
     enemies.push(makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 1.95 + stage * 0.07));
   }
   if (stage >= 3) {
-    enemies.push(makeBrute(`s${stage}_brute_2`, c2, -166, Math.round(bruteHp * 1.25), 2.05 + stage * 0.07, true));
+    enemies.push(makeBrute(`s${stage}_brute_2`, c2, -172, Math.round(bruteHp * 1.25), 2.05 + stage * 0.07, true));
   }
   if (stage >= 5) {
-    enemies.push(makeBrute(`s${stage}_brute_3`, -1.5, -(length - 30), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
+    enemies.push(makeBrute(`s${stage}_brute_3`, -1.5, -276, Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
   }
   if (stage >= 6) {
-    enemies.push(makeBrute(`s${stage}_brute_4`, 1.8, -(length - 30), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
+    enemies.push(makeBrute(`s${stage}_brute_4`, 1.8, -(length - 38), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
   }
   if (stage >= 7) {
-    enemies.push(makeBrute(`s${stage}_brute_5`, c1, -56, Math.round(bruteHp * 1.4), 2.2, true));
+    enemies.push(makeBrute(`s${stage}_brute_5`, c1, -158, Math.round(bruteHp * 1.4), 2.2, true));
   }
   if (stage >= 8) {
-    enemies.push(makeBrute(`s${stage}_brute_6`, 0.2, -(length - 48), Math.round(bruteHp * 1.5), 2.25, true));
+    enemies.push(makeBrute(`s${stage}_brute_6`, 0.2, -(length - 56), Math.round(bruteHp * 1.5), 2.25, true));
   }
 
   return {
