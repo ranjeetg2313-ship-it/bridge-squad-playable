@@ -1,5 +1,12 @@
 import type { GamePhase, SimulationState, WeaponTier } from '../game/types';
 import type { Translations } from '../i18n/translations';
+import {
+  DEFAULT_SAVE_DATA,
+  getMetaUpgradeCost,
+  MAX_UPGRADE_LEVEL,
+  type MetaUpgradeKind,
+  type PlayerSaveData,
+} from '../sdk/ytPlayables';
 
 export interface HudCallbacks {
   onStart: () => void;
@@ -8,6 +15,7 @@ export interface HudCallbacks {
   onNextStage: () => void;
   onPauseRequest: () => void;
   onToggleHaptics: () => void;
+  onBuyUpgrade: (kind: MetaUpgradeKind) => void;
   onToggleLocalSound?: () => void;
 }
 
@@ -16,9 +24,8 @@ export class GameHUD {
   private t: Translations;
   private readonly callbacks: HudCallbacks;
   private readonly isInPlayablesEnv: boolean;
-  private hapticsEnabled = true;
   private localSoundEnabled = true;
-  private bestScore = 0;
+  private saveProfile: PlayerSaveData = { ...DEFAULT_SAVE_DATA };
 
   private stageLabelEl!: HTMLElement;
   private stageValueEl!: HTMLElement;
@@ -26,8 +33,13 @@ export class GameHUD {
   private scoreValueEl!: HTMLElement;
   private squadLabelEl!: HTMLElement;
   private squadValueEl!: HTMLElement;
+  private coinsLabelEl!: HTMLElement;
+  private coinsValueEl!: HTMLElement;
   private weaponValueEl!: HTMLElement;
   private pauseBtn!: HTMLButtonElement;
+  private progressFillEl!: HTMLElement;
+  private feverFillEl!: HTMLElement;
+  private comboBadgeEl!: HTMLElement;
   private dragHintEl!: HTMLElement;
 
   private modalBackdrop!: HTMLElement;
@@ -37,6 +49,11 @@ export class GameHUD {
   private modalScoreValEl!: HTMLElement;
   private modalBestLabelEl!: HTMLElement;
   private modalBestValEl!: HTMLElement;
+  private upgradeGridEl!: HTMLElement;
+  private upgradeButtons!: Record<
+    MetaUpgradeKind,
+    { btn: HTMLButtonElement; nameEl: HTMLElement; lvlEl: HTMLElement; costEl: HTMLElement }
+  >;
   private primaryBtn!: HTMLButtonElement;
   private secondaryBtn!: HTMLButtonElement;
   private hapticsBtn!: HTMLButtonElement;
@@ -62,28 +79,51 @@ export class GameHUD {
     this.stageLabelEl.textContent = t.stage;
     this.scoreLabelEl.textContent = t.score;
     this.squadLabelEl.textContent = t.squad;
+    this.coinsLabelEl.textContent = t.coins;
     this.modalScoreLabelEl.textContent = t.score;
     this.modalBestLabelEl.textContent = t.best;
     this.pauseBtn.setAttribute('aria-label', t.paused);
     this.lastPhase = null;
+    this.refreshUpgradeButtons();
     this.refreshToggleLabels();
   }
 
-  public setPreferences(bestScore: number, hapticsEnabled: boolean, localSoundEnabled: boolean): void {
-    this.bestScore = bestScore;
-    this.hapticsEnabled = hapticsEnabled;
+  public setProfile(save: Readonly<PlayerSaveData>, localSoundEnabled: boolean): void {
+    this.saveProfile = { ...save };
     this.localSoundEnabled = localSoundEnabled;
+    this.refreshUpgradeButtons();
     this.refreshToggleLabels();
   }
 
   public update(state: Readonly<SimulationState>): void {
-    this.bestScore = Math.max(this.bestScore, state.score);
+    const effectiveBest = Math.max(this.saveProfile.bestScore, state.score);
+    const totalCoinsDisplay = this.saveProfile.coins + (state.phase === 'playing' || state.phase === 'paused' ? state.coinsEarned : 0);
+
     this.stageValueEl.textContent = String(state.stage);
     this.scoreValueEl.textContent = String(state.score);
     this.squadValueEl.textContent = `x${state.squadCount}`;
+    this.coinsValueEl.textContent = String(totalCoinsDisplay);
     this.weaponValueEl.textContent = this.formatWeapon(state);
 
-    const showHint = state.phase === 'playing' && state.elapsed < 4.5;
+    const progressPct = Math.max(0, Math.min(100, (-state.squadZ / Math.max(1, state.stageLength)) * 100));
+    this.progressFillEl.style.width = `${progressPct.toFixed(1)}%`;
+
+    if (state.overdriveTimer > 0) {
+      this.feverFillEl.classList.add('hud-meter-fill--overdrive');
+      this.feverFillEl.style.width = `${Math.min(100, (state.overdriveTimer / 5.5) * 100).toFixed(1)}%`;
+      this.comboBadgeEl.classList.remove('hidden');
+      this.comboBadgeEl.textContent = this.t.overdrive;
+    } else {
+      this.feverFillEl.classList.remove('hud-meter-fill--overdrive');
+      this.feverFillEl.style.width = `${Math.min(100, state.fever).toFixed(1)}%`;
+      const showCombo = state.phase === 'playing' && state.comboCount >= 3;
+      this.comboBadgeEl.classList.toggle('hidden', !showCombo);
+      if (showCombo) {
+        this.comboBadgeEl.textContent = `COMBO x${state.comboCount}`;
+      }
+    }
+
+    const showHint = state.phase === 'playing' && state.elapsed < 5.0;
     this.dragHintEl.classList.toggle('hidden', !showHint);
     this.dragHintEl.textContent = this.t.dragHint;
 
@@ -91,15 +131,18 @@ export class GameHUD {
 
     if (this.lastPhase !== state.phase) {
       this.lastPhase = state.phase;
-      this.syncModal(state);
+      this.syncModal(state, effectiveBest);
     } else if (state.phase !== 'playing') {
       this.modalScoreValEl.textContent = String(state.score);
-      this.modalBestValEl.textContent = String(this.bestScore);
+      this.modalBestValEl.textContent = String(effectiveBest);
     }
   }
 
   private renderSkeleton(): void {
     this.root.innerHTML = '';
+
+    const topWrap = document.createElement('div');
+    topWrap.className = 'hud-top-wrap';
 
     const topbar = document.createElement('div');
     topbar.className = 'hud-topbar';
@@ -119,11 +162,15 @@ export class GameHUD {
     this.squadLabelEl = squadPill.labelEl!;
     this.squadValueEl = squadPill.valueEl;
 
+    const coinsPill = this.makePill(this.t.coins, '0', 'hud-pill-value--gold');
+    this.coinsLabelEl = coinsPill.labelEl!;
+    this.coinsValueEl = coinsPill.valueEl;
+
     const weaponPill = this.makePill('', this.t.weaponRifle, 'hud-pill-value--cyan');
     weaponPill.pill.classList.add('hud-pill--weapon');
     this.weaponValueEl = weaponPill.valueEl;
 
-    stats.append(stagePill.pill, scorePill.pill, squadPill.pill, weaponPill.pill);
+    stats.append(stagePill.pill, scorePill.pill, squadPill.pill, coinsPill.pill, weaponPill.pill);
 
     const actions = document.createElement('div');
     actions.className = 'hud-actions';
@@ -137,6 +184,27 @@ export class GameHUD {
 
     actions.appendChild(this.pauseBtn);
     topbar.append(stats, actions);
+
+    const metersRow = document.createElement('div');
+    metersRow.className = 'hud-meters-row';
+
+    const progBox = document.createElement('div');
+    progBox.className = 'hud-meter-box';
+    this.progressFillEl = document.createElement('div');
+    this.progressFillEl.className = 'hud-meter-fill';
+    progBox.appendChild(this.progressFillEl);
+
+    const feverBox = document.createElement('div');
+    feverBox.className = 'hud-meter-box';
+    this.feverFillEl = document.createElement('div');
+    this.feverFillEl.className = 'hud-meter-fill hud-meter-fill--fever';
+    feverBox.appendChild(this.feverFillEl);
+
+    this.comboBadgeEl = document.createElement('span');
+    this.comboBadgeEl.className = 'hud-combo-badge hidden';
+
+    metersRow.append(progBox, feverBox, this.comboBadgeEl);
+    topWrap.append(topbar, metersRow);
 
     this.dragHintEl = document.createElement('div');
     this.dragHintEl.className = 'hud-drag-hint hidden';
@@ -169,6 +237,20 @@ export class GameHUD {
 
     scoreGrid.append(scoreBox.box, bestBox.box);
 
+    this.upgradeGridEl = document.createElement('div');
+    this.upgradeGridEl.className = 'hud-upgrade-grid';
+
+    this.upgradeButtons = {
+      squad: this.makeUpgradeButton('squad'),
+      damage: this.makeUpgradeButton('damage'),
+      income: this.makeUpgradeButton('income'),
+    };
+    this.upgradeGridEl.append(
+      this.upgradeButtons.squad.btn,
+      this.upgradeButtons.damage.btn,
+      this.upgradeButtons.income.btn
+    );
+
     const btnStack = document.createElement('div');
     btnStack.className = 'hud-btn-stack';
 
@@ -191,7 +273,6 @@ export class GameHUD {
     this.hapticsBtn.addEventListener('click', () => this.callbacks.onToggleHaptics());
     toggleRow.appendChild(this.hapticsBtn);
 
-    // Avoid duplicating global mute control inside YouTube Playables environment
     if (!this.isInPlayablesEnv && this.callbacks.onToggleLocalSound) {
       this.soundBtn = document.createElement('button');
       this.soundBtn.type = 'button';
@@ -200,11 +281,58 @@ export class GameHUD {
       toggleRow.appendChild(this.soundBtn);
     }
 
-    card.append(this.modalTitleEl, this.modalSubtitleEl, scoreGrid, btnStack, toggleRow);
+    card.append(
+      this.modalTitleEl,
+      this.modalSubtitleEl,
+      scoreGrid,
+      this.upgradeGridEl,
+      btnStack,
+      toggleRow
+    );
     this.modalBackdrop.appendChild(card);
 
-    this.root.append(topbar, this.dragHintEl, this.modalBackdrop);
+    this.root.append(topWrap, this.dragHintEl, this.modalBackdrop);
+    this.refreshUpgradeButtons();
     this.refreshToggleLabels();
+  }
+
+  private makeUpgradeButton(kind: MetaUpgradeKind) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'hud-upgrade-btn';
+    btn.dataset.upgrade = kind;
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'hud-upgrade-name';
+    const lvlEl = document.createElement('span');
+    lvlEl.className = 'hud-upgrade-lvl';
+    const costEl = document.createElement('span');
+    costEl.className = 'hud-upgrade-cost';
+
+    btn.append(nameEl, lvlEl, costEl);
+    btn.addEventListener('click', () => this.callbacks.onBuyUpgrade(kind));
+    return { btn, nameEl, lvlEl, costEl };
+  }
+
+  private refreshUpgradeButtons(): void {
+    const entries: Array<{ kind: MetaUpgradeKind; label: string; level: number }> = [
+      { kind: 'squad', label: this.t.upgradeSquad, level: this.saveProfile.squadUpgradeLevel },
+      { kind: 'damage', label: this.t.upgradeFirepower, level: this.saveProfile.damageUpgradeLevel },
+      { kind: 'income', label: this.t.upgradeBounty, level: this.saveProfile.incomeUpgradeLevel },
+    ];
+    for (const item of entries) {
+      const ui = this.upgradeButtons[item.kind];
+      ui.nameEl.textContent = item.label;
+      ui.lvlEl.textContent = `${this.t.lvl} ${item.level}`;
+      if (item.level >= MAX_UPGRADE_LEVEL) {
+        ui.costEl.textContent = this.t.max;
+        ui.btn.disabled = true;
+      } else {
+        const cost = getMetaUpgradeCost(item.level);
+        ui.costEl.textContent = `${cost} ${this.t.coins}`;
+        ui.btn.disabled = this.saveProfile.coins < cost;
+      }
+    }
   }
 
   private makePill(label: string, initialValue: string, valueClass = ''): {
@@ -255,7 +383,7 @@ export class GameHUD {
     return state.hasMiniTank ? `${base} + ${this.t.weaponTank}` : base;
   }
 
-  private syncModal(state: Readonly<SimulationState>): void {
+  private syncModal(state: Readonly<SimulationState>, effectiveBest: number): void {
     const phase = state.phase;
     this.modalBackdrop.classList.toggle('hidden', phase === 'playing');
     this.modalBackdrop.classList.toggle('hud-modal-backdrop--title', phase === 'title');
@@ -263,8 +391,10 @@ export class GameHUD {
 
     this.modalTitleEl.className = 'hud-title';
     this.modalScoreValEl.textContent = String(state.score);
-    this.modalBestValEl.textContent = String(this.bestScore);
+    this.modalBestValEl.textContent = String(effectiveBest);
     this.secondaryBtn.style.display = 'none';
+    this.upgradeGridEl.style.display = phase === 'paused' ? 'none' : 'grid';
+    this.refreshUpgradeButtons();
 
     if (phase === 'title') {
       this.modalTitleEl.textContent = this.t.title;
@@ -298,7 +428,7 @@ export class GameHUD {
   }
 
   private refreshToggleLabels(): void {
-    this.hapticsBtn.textContent = `${this.t.haptics}: ${this.hapticsEnabled ? this.t.on : this.t.off}`;
+    this.hapticsBtn.textContent = `${this.t.haptics}: ${this.saveProfile.hapticsEnabled ? this.t.on : this.t.off}`;
     if (this.soundBtn) {
       this.soundBtn.textContent = `${this.t.sound}: ${this.localSoundEnabled ? this.t.on : this.t.off}`;
     }

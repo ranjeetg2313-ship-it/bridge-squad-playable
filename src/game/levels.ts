@@ -1,8 +1,11 @@
 import type {
+  BarrelEntity,
   EnemyEntity,
   GateEntity,
+  MathGateEntity,
   ObstacleEntity,
   PedestalEntity,
+  StageBiome,
   StageBlueprint,
   TileEntity,
   TrackColor,
@@ -19,6 +22,8 @@ export const TRACK_X: Record<TrackColor, number> = {
   yellow: 3.0,
   cyan: 4.35,
 };
+
+const BIOME_ROTATION: readonly StageBiome[] = ['daylight', 'sunset', 'neon'];
 
 function createTileStrip(
   prefix: string,
@@ -72,21 +77,45 @@ function createGruntCluster(
         dead: false,
         deathTimer: 0,
         animPhase: (r * 0.7 + c * 1.1) % (Math.PI * 2),
+        slamWindup: 0,
+        slamTargetX: centerX,
+        slamCooldown: 0,
       });
     }
   }
   return enemies;
 }
 
+function makeBoss(id: string, x: number, z: number, hp: number, speed: number, radius: number, phase: number): EnemyEntity {
+  return {
+    id,
+    kind: 'boss',
+    x,
+    z,
+    hp,
+    maxHp: hp,
+    speed,
+    radius,
+    hitFlash: 0,
+    dead: false,
+    deathTimer: 0,
+    animPhase: phase,
+    slamWindup: 0,
+    slamTargetX: x,
+    slamCooldown: 0,
+  };
+}
+
 /**
- * Generates deterministic, progressively escalating bridge stages inspired directly
- * by the Top War bridge-runner layout:
- * - Wide left combat lane with red hordes, weapon pedestals, safes, and giant mutant bosses
+ * Generates deterministic, progressively escalating bridge stages combining:
+ * - Wide left combat lane with red hordes, explosive barrels, shootable multiplier gates,
+ *   weapon pedestals, armored safes, and telegraphed giant mutant bosses
  * - Three right-hand upgrade tracks (Blue, Yellow, Cyan) behind numbered breakable gates
  */
 export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const stage = Math.max(1, Math.floor(stageNumber));
   const scale = 1 + (stage - 1) * 0.38;
+  const biome = BIOME_ROTATION[(stage - 1) % BIOME_ROTATION.length] ?? 'daylight';
   const length = 240 + Math.min(stage - 1, 5) * 28;
 
   const gateHpBlue = Math.round(2 * (1 + (stage - 1) * 0.5));
@@ -127,7 +156,6 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
       broken: false,
       hitFlash: 0,
     },
-    // Mid-bridge second wave of gates for risk/reward reinforcement
     {
       id: `s${stage}_gate_yellow_2`,
       track: 'yellow',
@@ -150,6 +178,67 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
       broken: false,
       hitFlash: 0,
     },
+  ];
+
+  // Interactive shoot-to-pump multiplier / choice gates in the combat lane
+  const mathGates: MathGateEntity[] = [
+    {
+      id: `s${stage}_mg_1_left`,
+      x: -3.2,
+      z: -38,
+      width: 2.35,
+      mode: 'add',
+      value: -4,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(4 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
+    {
+      id: `s${stage}_mg_1_right`,
+      x: -0.5,
+      z: -38,
+      width: 2.35,
+      mode: 'add',
+      value: 2,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(6 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
+    {
+      id: `s${stage}_mg_2_left`,
+      x: -3.2,
+      z: -116,
+      width: 2.35,
+      mode: 'add',
+      value: -3,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(10 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
+    {
+      id: `s${stage}_mg_2_right`,
+      x: -0.5,
+      z: -116,
+      width: 2.35,
+      mode: 'mul',
+      value: 2,
+      chargeProgress: 0,
+      chargeThreshold: Math.round(40 * scale),
+      consumed: false,
+      hitFlash: 0,
+    },
+  ];
+
+  // Explosive fuel barrels placed near enemy hordes for chain reactions
+  const barrelHp = Math.round(5 * scale);
+  const barrels: BarrelEntity[] = [
+    { id: `s${stage}_barrel_1`, x: -1.85, z: -47, radius: 0.6, hp: barrelHp, maxHp: barrelHp, exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_2`, x: -1.2, z: -79, radius: 0.6, hp: Math.round(9 * scale), maxHp: Math.round(9 * scale), exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_3`, x: -2.4, z: -169, radius: 0.6, hp: Math.round(14 * scale), maxHp: Math.round(14 * scale), exploded: false, hitFlash: 0 },
+    { id: `s${stage}_barrel_4`, x: -1.5, z: -(length - 25), radius: 0.6, hp: Math.round(16 * scale), maxHp: Math.round(16 * scale), exploded: false, hitFlash: 0 },
   ];
 
   const tiles: TileEntity[] = [
@@ -221,72 +310,29 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const gruntHpMid = Math.round(6 * scale);
   const gruntHpLate = Math.round(12 * scale);
 
-  const boss1Hp = Math.round(260 * scale);
-  const boss2Hp = Math.round(420 * scale);
-  const boss3Hp = Math.round(580 * scale);
+  const boss1Hp = Math.round(340 * scale);
+  const boss2Hp = Math.round(520 * scale);
+  const boss3Hp = Math.round(720 * scale);
 
   const enemies: EnemyEntity[] = [
-    // Early scout horde ahead of AK-47 pedestal (fun & clearable with 4+ soldiers)
-    ...createGruntCluster(`s${stage}_h1`, -1.85, -48, 2, 3, gruntHpEarly, 1.75),
-    // Mid horde behind AK-47
-    ...createGruntCluster(`s${stage}_h2`, -1.85, -80, 3, 4, gruntHpMid, 2.0),
-    // Giant Mutant Boss #1
-    {
-      id: `s${stage}_boss_1`,
-      kind: 'boss',
-      x: -1.85,
-      z: -102,
-      hp: boss1Hp,
-      maxHp: boss1Hp,
-      speed: 2.4,
-      radius: 1.35,
-      hitFlash: 0,
-      dead: false,
-      deathTimer: 0,
-      animPhase: 0,
-    },
-    // Escort horde behind Boss #1
+    ...createGruntCluster(`s${stage}_h1`, -1.85, -49, 2, 3, gruntHpEarly, 1.75),
+    ...createGruntCluster(`s${stage}_h2`, -1.85, -81, 3, 4, gruntHpMid, 2.0),
+    makeBoss(`s${stage}_boss_1`, -1.85, -102, boss1Hp, 2.4, 1.35, 0),
     ...createGruntCluster(`s${stage}_h3`, -1.85, -112, 3, 5, gruntHpMid, 2.1),
-    // Heavy horde guarding Safe & Minigun
-    ...createGruntCluster(`s${stage}_h4`, -1.85, -170, 4, 5, gruntHpLate, 2.2),
-    // Giant Mutant Boss #2 behind the armored safe
-    {
-      id: `s${stage}_boss_2`,
-      kind: 'boss',
-      x: -2.1,
-      z: -198,
-      hp: boss2Hp,
-      maxHp: boss2Hp,
-      speed: 2.5,
-      radius: 1.45,
-      hitFlash: 0,
-      dead: false,
-      deathTimer: 0,
-      animPhase: 1.4,
-    },
-    // Final Giant Mutant Boss #3 before the Victory Chest
-    {
-      id: `s${stage}_boss_3`,
-      kind: 'boss',
-      x: -1.6,
-      z: -(length - 16),
-      hp: boss3Hp,
-      maxHp: boss3Hp,
-      speed: 2.35,
-      radius: 1.55,
-      hitFlash: 0,
-      dead: false,
-      deathTimer: 0,
-      animPhase: 2.5,
-    },
-    ...createGruntCluster(`s${stage}_h5`, -1.85, -(length - 26), 3, 6, gruntHpLate, 2.2),
+    ...createGruntCluster(`s${stage}_h4`, -1.85, -171, 4, 5, gruntHpLate, 2.2),
+    makeBoss(`s${stage}_boss_2`, -2.1, -198, boss2Hp, 2.5, 1.45, 1.4),
+    makeBoss(`s${stage}_boss_3`, -1.6, -(length - 16), boss3Hp, 2.35, 1.55, 2.5),
+    ...createGruntCluster(`s${stage}_h5`, -1.85, -(length - 27), 3, 6, gruntHpLate, 2.2),
   ];
 
   return {
     stageNumber: stage,
+    biome,
     length,
     tiles,
     gates,
+    mathGates,
+    barrels,
     pedestals,
     obstacles,
     enemies,

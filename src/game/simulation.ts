@@ -1,8 +1,11 @@
 import { buildStageBlueprint, SQUAD_MAX_X, SQUAD_MIN_X } from './levels';
 import type {
+  BarrelEntity,
   BulletStyle,
   EnemyEntity,
   GamePhase,
+  MathGateEntity,
+  MetaModifiers,
   PedestalReward,
   SimulationEvent,
   SimulationState,
@@ -23,35 +26,62 @@ const WEAPON_SPECS: Record<WeaponTier, WeaponSpec> = {
   minigun: { fireInterval: 0.11, damage: 2.6, speed: 70, style: 'heavy' },
 };
 
+const DEFAULT_MODIFIERS: MetaModifiers = {
+  startSquad: 1,
+  damageMult: 1,
+  bountyMult: 1,
+};
+
 const BASE_FORWARD_SPEED = 10.6;
 const BOSS_SLOW_FORWARD_SPEED = 7.4;
-const MAX_ACTIVE_PROJECTILES = 190;
+const MAX_ACTIVE_PROJECTILES = 195;
 const MAX_RENDERED_SOLDIERS = 48;
+const MAX_SQUAD_COUNT = 180;
+const BOSS_SLAM_WINDUP_DURATION = 0.65;
+const BOSS_SLAM_RADIUS = 2.85;
+const OVERDRIVE_DURATION = 5.5;
 
 export class GameSimulation {
   private state: SimulationState;
+  private modifiers: MetaModifiers;
   private fireCooldown = 0;
   private tankFireCooldown = 0;
+  private droneFireCooldown = 0;
   private nextId = 1;
   private events: SimulationEvent[] = [];
 
-  constructor(initialStage = 1, initialScore = 0) {
+  constructor(initialStage = 1, initialScore = 0, modifiers: MetaModifiers = DEFAULT_MODIFIERS) {
+    this.modifiers = { ...modifiers };
     this.state = this.createInitialState(initialStage, initialScore, 'title');
+  }
+
+  public setModifiers(modifiers: MetaModifiers): void {
+    this.modifiers = { ...modifiers };
+    if (this.state.phase === 'title') {
+      this.state.squadCount = Math.max(1, this.modifiers.startSquad);
+    }
   }
 
   private createInitialState(stage: number, score: number, phase: GamePhase): SimulationState {
     const blueprint = buildStageBlueprint(stage);
     this.fireCooldown = 0;
     this.tankFireCooldown = 0;
+    this.droneFireCooldown = 0;
     return {
       phase,
       stage: blueprint.stageNumber,
+      biome: blueprint.biome,
       score: Math.max(0, Math.floor(score)),
+      coinsEarned: 0,
       kills: 0,
-      squadCount: 1,
+      comboCount: 0,
+      comboTimer: 0,
+      fever: 0,
+      overdriveTimer: 0,
+      squadCount: Math.max(1, this.modifiers.startSquad),
       weaponTier: 'rifle',
       hasMiniTank: false,
-      squadX: 1.65, // Start aligned toward the Blue gate '2' just like the Short!
+      squadX: 1.65,
       targetX: 1.65,
       squadZ: 0,
       stageLength: blueprint.length,
@@ -62,6 +92,8 @@ export class GameSimulation {
       invulnTimer: 0,
       tiles: blueprint.tiles,
       gates: blueprint.gates,
+      mathGates: blueprint.mathGates,
+      barrels: blueprint.barrels,
       pedestals: blueprint.pedestals,
       obstacles: blueprint.obstacles,
       enemies: blueprint.enemies,
@@ -91,7 +123,11 @@ export class GameSimulation {
   }
 
   public nextStage(): void {
-    this.state = this.createInitialState(this.state.stage + 1, this.state.score, 'playing');
+    const nextStageNum = this.state.stage + 1;
+    const carryScore = this.state.score;
+    const carryCoins = this.state.coinsEarned;
+    this.state = this.createInitialState(nextStageNum, carryScore, 'playing');
+    this.state.coinsEarned = carryCoins;
   }
 
   public pause(): void {
@@ -155,12 +191,22 @@ export class GameSimulation {
     this.state.elapsed += dt;
     this.state.invulnTimer = Math.max(0, this.state.invulnTimer - dt);
 
+    if (this.state.comboTimer > 0) {
+      this.state.comboTimer = Math.max(0, this.state.comboTimer - dt);
+      if (this.state.comboTimer === 0) {
+        this.state.comboCount = 0;
+      }
+    }
+
+    if (this.state.overdriveTimer > 0) {
+      this.state.overdriveTimer = Math.max(0, this.state.overdriveTimer - dt);
+    }
+
     // Smooth steering toward targetX
     const steerLerp = 1 - Math.exp(-15 * dt);
     this.state.squadX += (this.state.targetX - this.state.squadX) * steerLerp;
     this.state.squadX = Math.max(SQUAD_MIN_X, Math.min(SQUAD_MAX_X, this.state.squadX));
 
-    // Check if an alive boss is closely engaging so pace tightens dramatically
     const bossClose = this.state.enemies.some(
       (e) => !e.dead && e.kind === 'boss' && Math.abs(e.z - this.state.squadZ) < 22
     );
@@ -171,12 +217,13 @@ export class GameSimulation {
     this.fireSquadWeapons(dt);
     this.updateProjectiles(dt);
     this.updateGates(dt, prevSquadZ);
+    this.updateMathGates(dt);
+    this.updateBarrels(dt);
     this.updateTiles(dt);
     this.updatePedestals(dt);
     this.updateObstacles(dt);
     this.updateEnemies(dt);
 
-    // Check lose or win conditions
     if (this.state.squadCount <= 0) {
       this.state.squadCount = 0;
       this.state.squadWipedGray = true;
@@ -186,27 +233,55 @@ export class GameSimulation {
     }
 
     if (-this.state.squadZ >= this.state.stageLength) {
-      const clearBonus = 1000 * this.state.stage;
+      const clearBonus = Math.round(1000 * this.state.stage * this.modifiers.bountyMult);
+      const clearCoins = Math.round(45 * this.state.stage * this.modifiers.bountyMult);
       this.state.score += clearBonus;
+      this.state.coinsEarned += clearCoins;
       this.state.phase = 'victory';
       this.addPopup(this.state.squadX, 2.8, this.state.squadZ, `+${clearBonus}`, '#ffd54a');
       this.events.push({ type: 'victory', value: clearBonus });
     }
   }
 
+  private addScoreAndCoins(baseScore: number, baseCoins = 0): void {
+    const overdriveMult = this.state.overdriveTimer > 0 ? 2 : 1;
+    const scoreGain = Math.max(1, Math.round(baseScore * this.modifiers.bountyMult * overdriveMult));
+    this.state.score += scoreGain;
+    if (baseCoins > 0) {
+      const coinGain = Math.max(1, Math.round(baseCoins * this.modifiers.bountyMult * overdriveMult));
+      this.state.coinsEarned += coinGain;
+    }
+  }
+
+  private bumpComboAndFever(feverGain: number): void {
+    this.state.comboCount += 1;
+    this.state.comboTimer = 2.6;
+    if (this.state.overdriveTimer > 0) return;
+
+    this.state.fever = Math.min(100, this.state.fever + feverGain);
+    if (this.state.fever >= 100) {
+      this.state.fever = 0;
+      this.state.overdriveTimer = OVERDRIVE_DURATION;
+      this.state.screenShake = Math.max(this.state.screenShake, 0.25);
+      this.addPopup(this.state.squadX, 2.9, this.state.squadZ, 'OVERDRIVE x2!', '#4df3ff');
+      this.events.push({ type: 'overdrive_start', x: this.state.squadX, z: this.state.squadZ });
+    }
+  }
+
   private fireSquadWeapons(dt: number): void {
     const spec = WEAPON_SPECS[this.state.weaponTier];
+    const overdriveRate = this.state.overdriveTimer > 0 ? 0.68 : 1;
     this.fireCooldown -= dt;
 
     if (this.fireCooldown <= 0 && this.state.squadCount > 0) {
-      this.fireCooldown = spec.fireInterval;
+      this.fireCooldown = spec.fireInterval * overdriveRate;
       const visualBarrels = Math.min(this.state.squadCount, 12);
-      const damageMultiplier = this.state.squadCount / visualBarrels;
-      const dmgPerShot = spec.damage * damageMultiplier;
+      const damageMultiplier = (this.state.squadCount / visualBarrels) * this.modifiers.damageMult;
+      const dmgPerShot = spec.damage * damageMultiplier * (this.state.overdriveTimer > 0 ? 1.25 : 1);
 
       for (let i = 0; i < visualBarrels; i++) {
         if (this.state.projectiles.length >= MAX_ACTIVE_PROJECTILES) break;
-        const spreadOffset = visualBarrels === 1 ? 0 : ((i / (visualBarrels - 1)) - 0.5) * 1.45;
+        const spreadOffset = visualBarrels === 1 ? 0 : (i / (visualBarrels - 1) - 0.5) * 1.45;
         const vx = spreadOffset * 1.2;
         this.state.projectiles.push({
           id: `p_${this.nextId++}`,
@@ -217,7 +292,7 @@ export class GameSimulation {
           vz: -spec.speed,
           damage: dmgPerShot,
           splashRadius: 0,
-          style: spec.style,
+          style: this.state.overdriveTimer > 0 ? 'heavy' : spec.style,
           alive: true,
           life: 1.05,
         });
@@ -236,7 +311,7 @@ export class GameSimulation {
           z: this.state.squadZ - 0.9,
           vx: 0,
           vz: -58,
-          damage: 24,
+          damage: 24 * this.modifiers.damageMult,
           splashRadius: 2.3,
           style: 'shell',
           alive: true,
@@ -244,6 +319,46 @@ export class GameSimulation {
         });
       }
     }
+
+    // Overdrive Tactical Drone fires homing plasma bolts
+    if (this.state.overdriveTimer > 0) {
+      this.droneFireCooldown -= dt;
+      if (this.droneFireCooldown <= 0 && this.state.projectiles.length < MAX_ACTIVE_PROJECTILES) {
+        this.droneFireCooldown = 0.16;
+        const target = this.findNearestEnemyAhead();
+        const dx = target ? target.x - this.state.squadX : 0;
+        const dz = target ? target.z - (this.state.squadZ - 0.5) : -30;
+        const dist = Math.max(1, Math.hypot(dx, dz));
+        const speed = 72;
+        this.state.projectiles.push({
+          id: `p_${this.nextId++}`,
+          x: this.state.squadX,
+          y: 2.4,
+          z: this.state.squadZ - 0.4,
+          vx: (dx / dist) * speed,
+          vz: (dz / dist) * speed,
+          damage: 10 * this.modifiers.damageMult,
+          splashRadius: 0,
+          style: 'drone',
+          alive: true,
+          life: 0.95,
+        });
+      }
+    }
+  }
+
+  private findNearestEnemyAhead(): EnemyEntity | null {
+    let best: EnemyEntity | null = null;
+    let bestDist = Infinity;
+    for (const enemy of this.state.enemies) {
+      if (enemy.dead || enemy.z > this.state.squadZ) continue;
+      const d = Math.hypot(enemy.x - this.state.squadX, enemy.z - this.state.squadZ);
+      if (d < 45 && d < bestDist) {
+        bestDist = d;
+        best = enemy;
+      }
+    }
+    return best;
   }
 
   private updateProjectiles(dt: number): void {
@@ -257,7 +372,7 @@ export class GameSimulation {
         continue;
       }
 
-      // 1. Gates
+      // 1. Track Gates
       for (const gate of this.state.gates) {
         if (gate.broken) continue;
         if (Math.abs(p.x - gate.x) <= gate.width * 0.55 && Math.abs(p.z - gate.z) <= 0.75) {
@@ -266,7 +381,8 @@ export class GameSimulation {
           p.alive = false;
           if (gate.hp <= 0) {
             gate.broken = true;
-            this.state.score += 25;
+            this.addScoreAndCoins(25, 4);
+            this.bumpComboAndFever(8);
             this.addPopup(gate.x, 2.2, gate.z, '+25', '#7be3ff');
             this.events.push({ type: 'gate_break', x: gate.x, z: gate.z });
           }
@@ -275,7 +391,33 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 2. Pedestals
+      // 2. Shoot-to-pump Math Multiplier Gates
+      for (const mg of this.state.mathGates) {
+        if (mg.consumed) continue;
+        if (Math.abs(p.x - mg.x) <= mg.width * 0.5 && Math.abs(p.z - mg.z) <= 0.65) {
+          this.chargeMathGate(mg, p.damage);
+          p.alive = false;
+          break;
+        }
+      }
+      if (!p.alive) continue;
+
+      // 3. Explosive Barrels
+      for (const barrel of this.state.barrels) {
+        if (barrel.exploded) continue;
+        if (Math.hypot(p.x - barrel.x, p.z - barrel.z) <= barrel.radius + 0.32) {
+          barrel.hp = Math.max(0, barrel.hp - p.damage);
+          barrel.hitFlash = 0.12;
+          p.alive = false;
+          if (barrel.hp <= 0) {
+            this.detonateBarrel(barrel);
+          }
+          break;
+        }
+      }
+      if (!p.alive) continue;
+
+      // 4. Pedestals
       for (const ped of this.state.pedestals) {
         if (ped.broken) continue;
         if (Math.hypot(p.x - ped.x, p.z - ped.z) <= ped.radius + 0.35) {
@@ -291,7 +433,7 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 3. Armored Safe obstacles
+      // 5. Armored Safe obstacles
       for (const obs of this.state.obstacles) {
         if (obs.broken) continue;
         if (
@@ -303,7 +445,8 @@ export class GameSimulation {
           p.alive = false;
           if (obs.hp <= 0) {
             obs.broken = true;
-            this.state.score += 180;
+            this.addScoreAndCoins(180, 22);
+            this.bumpComboAndFever(12);
             this.state.screenShake = Math.max(this.state.screenShake, 0.35);
             this.addPopup(obs.x, 2.6, obs.z, '+180', '#ffbe47');
             this.events.push({ type: 'safe_break', x: obs.x, z: obs.z });
@@ -313,7 +456,7 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 4. Enemies (Grunts & Giant Mutant Bosses)
+      // 6. Enemies (Grunts & Giant Mutant Bosses)
       for (const enemy of this.state.enemies) {
         if (enemy.dead) continue;
         if (Math.hypot(p.x - enemy.x, p.z - enemy.z) <= enemy.radius + 0.32) {
@@ -337,15 +480,70 @@ export class GameSimulation {
     this.state.projectiles = this.state.projectiles.filter((p) => p.alive);
   }
 
+  private chargeMathGate(mg: MathGateEntity, dmg: number): void {
+    mg.hitFlash = 0.1;
+    mg.chargeProgress += dmg;
+    while (mg.chargeProgress >= mg.chargeThreshold) {
+      mg.chargeProgress -= mg.chargeThreshold;
+      if (mg.mode === 'add') {
+        if (mg.value < 0) {
+          mg.value = Math.min(2, mg.value + 3);
+          if (mg.value === 0) mg.value = 1;
+        } else if (mg.value >= 8) {
+          mg.mode = 'mul';
+          mg.value = 2;
+        } else {
+          mg.value += 2;
+        }
+      } else {
+        mg.value = Math.min(4, mg.value + 1);
+      }
+      this.addScoreAndCoins(15, 1);
+    }
+  }
+
+  private detonateBarrel(barrel: BarrelEntity): void {
+    if (barrel.exploded) return;
+    barrel.exploded = true;
+    const blastRadius = 4.6;
+    const blastDamage = 90 * this.modifiers.damageMult;
+
+    this.state.shockwaves.push({
+      id: `sw_${this.nextId++}`,
+      x: barrel.x,
+      z: barrel.z,
+      age: 0,
+      duration: 0.48,
+      maxRadius: blastRadius,
+      colorHex: 0xff8a24,
+    });
+    this.state.screenShake = Math.max(this.state.screenShake, 0.55);
+    this.state.hitStopTimer = 0.035;
+    this.addScoreAndCoins(80, 10);
+    this.bumpComboAndFever(14);
+    this.addPopup(barrel.x, 2.5, barrel.z, 'BOOM!', '#ff9d2e');
+    this.events.push({ type: 'barrel_boom', x: barrel.x, z: barrel.z });
+
+    for (const enemy of this.state.enemies) {
+      if (enemy.dead) continue;
+      if (Math.hypot(enemy.x - barrel.x, enemy.z - barrel.z) <= blastRadius + enemy.radius) {
+        this.damageEnemy(enemy, blastDamage);
+      }
+    }
+  }
+
   private damageEnemy(enemy: EnemyEntity, dmg: number): void {
     enemy.hp = Math.max(0, enemy.hp - dmg);
     enemy.hitFlash = 0.1;
     if (enemy.hp <= 0 && !enemy.dead) {
       enemy.dead = true;
       enemy.deathTimer = 0.45;
+      enemy.slamWindup = 0;
       this.state.kills += 1;
       const pts = enemy.kind === 'boss' ? 500 : enemy.kind === 'brute' ? 60 : 15;
-      this.state.score += pts;
+      const coins = enemy.kind === 'boss' ? 35 : enemy.kind === 'brute' ? 5 : 1;
+      this.addScoreAndCoins(pts, coins);
+      this.bumpComboAndFever(enemy.kind === 'boss' ? 25 : 4);
       if (enemy.kind === 'boss') {
         this.state.hitStopTimer = 0.045;
         this.state.screenShake = Math.max(this.state.screenShake, 0.55);
@@ -368,10 +566,11 @@ export class GameSimulation {
       this.state.hasMiniTank = true;
       this.addPopup(x, 2.7, z, 'MINI-TANK!', '#5cb6ff');
     } else if (reward === 'chest') {
-      this.state.score += 400;
+      this.addScoreAndCoins(400, 30);
       this.addPopup(x, 2.6, z, '+400', '#ffd54a');
     }
-    this.state.score += 150;
+    this.addScoreAndCoins(150, 14);
+    this.bumpComboAndFever(12);
     this.state.screenShake = Math.max(this.state.screenShake, 0.3);
     this.events.push({ type: 'pedestal_break', x, z, reward });
   }
@@ -388,8 +587,9 @@ export class GameSimulation {
         Math.abs(this.state.squadZ - tile.z) <= tile.length * 0.52
       ) {
         tile.collected = true;
-        this.state.squadCount += tile.bonus;
-        this.state.score += tile.bonus * 10;
+        this.state.squadCount = Math.min(MAX_SQUAD_COUNT, this.state.squadCount + tile.bonus);
+        this.addScoreAndCoins(tile.bonus * 10, tile.bonus);
+        this.bumpComboAndFever(3);
         this.addPopup(
           tile.x,
           1.7,
@@ -413,10 +613,8 @@ export class GameSimulation {
 
       if (inX && inZ) {
         if (prevSquadZ >= gate.z + 0.55) {
-          // Physically block forward entry into locked track until bullets shatter the gate
           this.state.squadZ = gate.z + 0.72;
         } else {
-          // Deflect sideways out of locked gate face so player never phases behind it
           const side = this.state.squadX < gate.x ? -1 : 1;
           this.state.squadX = Math.max(
             SQUAD_MIN_X,
@@ -424,6 +622,53 @@ export class GameSimulation {
           );
           this.state.targetX = this.state.squadX;
         }
+      }
+    }
+  }
+
+  private updateMathGates(dt: number): void {
+    for (const mg of this.state.mathGates) {
+      mg.hitFlash = Math.max(0, mg.hitFlash - dt);
+      if (mg.consumed) continue;
+
+      if (
+        Math.abs(this.state.squadX - mg.x) <= mg.width * 0.5 &&
+        Math.abs(this.state.squadZ - mg.z) <= 0.72
+      ) {
+        mg.consumed = true;
+        // Mark any sibling gate at the same z-row as consumed too so player takes one choice
+        for (const sibling of this.state.mathGates) {
+          if (Math.abs(sibling.z - mg.z) < 0.5) {
+            sibling.consumed = true;
+          }
+        }
+
+        if (mg.mode === 'mul') {
+          const before = this.state.squadCount;
+          this.state.squadCount = Math.min(MAX_SQUAD_COUNT, this.state.squadCount * mg.value);
+          const gained = Math.max(0, this.state.squadCount - before);
+          this.addScoreAndCoins(40 + gained * 8, 6);
+          this.bumpComboAndFever(12);
+          this.addPopup(mg.x, 2.4, mg.z, `x${mg.value}!`, '#4df3ff');
+        } else if (mg.value >= 0) {
+          this.state.squadCount = Math.min(MAX_SQUAD_COUNT, this.state.squadCount + mg.value);
+          this.addScoreAndCoins(25 + mg.value * 8, 4);
+          this.bumpComboAndFever(8);
+          this.addPopup(mg.x, 2.4, mg.z, `+${mg.value}`, '#7cf6ff');
+        } else {
+          this.applyCasualties(Math.abs(mg.value), mg.x, mg.z);
+        }
+        this.events.push({ type: 'math_gate', x: mg.x, z: mg.z, value: mg.value });
+      }
+    }
+  }
+
+  private updateBarrels(dt: number): void {
+    for (const barrel of this.state.barrels) {
+      barrel.hitFlash = Math.max(0, barrel.hitFlash - dt);
+      if (barrel.exploded) continue;
+      if (Math.hypot(this.state.squadX - barrel.x, this.state.squadZ - barrel.z) <= barrel.radius + 0.45) {
+        this.detonateBarrel(barrel);
       }
     }
   }
@@ -465,17 +710,63 @@ export class GameSimulation {
 
     for (const enemy of this.state.enemies) {
       enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
+      enemy.slamCooldown = Math.max(0, enemy.slamCooldown - dt);
       enemy.animPhase += dt * (enemy.kind === 'boss' ? 4.2 : 7.5);
       if (enemy.dead) {
         enemy.deathTimer = Math.max(0, enemy.deathTimer - dt);
         continue;
       }
 
-      // Enemies march toward the player squad once within engagement range
+      // Boss telegraphed slam windup in progress
+      if (enemy.kind === 'boss' && enemy.slamWindup > 0) {
+        if (
+          Math.abs(this.state.squadX - enemy.x) <= enemy.radius + 0.9 &&
+          this.state.squadZ < enemy.z + enemy.radius + 0.75 &&
+          this.state.squadZ > enemy.z - 0.6
+        ) {
+          this.state.squadZ = enemy.z + enemy.radius + 0.75;
+        }
+        enemy.slamWindup -= dt;
+        if (enemy.slamWindup <= 0) {
+          enemy.slamWindup = 0;
+          enemy.slamCooldown = 1.15;
+          const slamX = enemy.slamTargetX;
+          const slamZ = enemy.z + 0.8;
+
+          this.state.shockwaves.push({
+            id: `sw_${this.nextId++}`,
+            x: slamX,
+            z: slamZ,
+            age: 0,
+            duration: 0.65,
+            maxRadius: 4.8,
+            colorHex: 0xff2424,
+          });
+          this.state.screenShake = Math.max(this.state.screenShake, 0.85);
+          this.state.hitStopTimer = 0.055;
+
+          const distFromSlam = Math.hypot(this.state.squadX - slamX, this.state.squadZ - slamZ);
+          if (distFromSlam <= BOSS_SLAM_RADIUS + squadReachX * 0.45 && this.state.invulnTimer <= 0) {
+            const slamLosses = Math.max(6, Math.ceil(enemy.hp / 22));
+            this.applyCasualties(slamLosses, enemy.x, enemy.z);
+            this.state.invulnTimer = 0.7;
+            if (this.state.squadCount > 0) {
+              this.damageEnemy(enemy, Math.max(60, slamLosses * 18));
+              enemy.z -= 2.4;
+            }
+            this.events.push({ type: 'boss_slam', x: slamX, z: slamZ, value: slamLosses });
+          } else {
+            this.addPopup(this.state.squadX, 2.7, this.state.squadZ, 'DODGE!', '#5cf7b0');
+            this.addScoreAndCoins(60, 5);
+            this.events.push({ type: 'boss_slam', x: slamX, z: slamZ, value: 0 });
+          }
+        }
+        continue;
+      }
+
       const dzToSquad = this.state.squadZ - enemy.z;
       if (dzToSquad > 0 && dzToSquad < 58) {
         enemy.z += enemy.speed * dt;
-        // Grunts stay inside the left combat lane until the full-width finale arena (z <= -170)
         const inFinaleArena = enemy.z <= -170;
         const trackRange = enemy.kind === 'boss' && inFinaleArena ? 9.5 : 3.2;
         if (Math.abs(this.state.squadX - enemy.x) < trackRange && dzToSquad < 24) {
@@ -488,40 +779,21 @@ export class GameSimulation {
         }
       }
 
-      // Despawn enemies far behind camera
       if (enemy.z > this.state.squadZ + 12) {
         enemy.dead = true;
         enemy.deathTimer = 0;
         continue;
       }
 
-      // Melee collision against squad
       const overlapX = Math.abs(enemy.x - this.state.squadX) <= enemy.radius + squadReachX * 0.72;
       const overlapZ = Math.abs(enemy.z - this.state.squadZ) <= enemy.radius + 0.9;
 
       if (overlapX && overlapZ) {
         if (enemy.kind === 'boss') {
-          if (this.state.invulnTimer <= 0) {
-            // Iconic Jagged Red Ground-Slam Shockwave!
-            this.state.shockwaves.push({
-              id: `sw_${this.nextId++}`,
-              x: enemy.x,
-              z: enemy.z + 0.6,
-              age: 0,
-              duration: 0.65,
-              maxRadius: 4.8,
-            });
-            this.state.screenShake = Math.max(this.state.screenShake, 0.85);
-            this.state.hitStopTimer = 0.06;
-            const slamLosses = Math.max(6, Math.ceil(enemy.hp / 22));
-            this.applyCasualties(slamLosses, enemy.x, enemy.z);
-            this.state.invulnTimer = 0.75;
-            // Boss suffers heavy recoil damage from squad point-blank counterfire if squad survived
-            if (this.state.squadCount > 0) {
-              this.damageEnemy(enemy, Math.max(60, slamLosses * 18));
-              enemy.z -= 2.4;
-            }
-            this.events.push({ type: 'boss_slam', x: enemy.x, z: enemy.z, value: slamLosses });
+          if (enemy.slamCooldown <= 0 && enemy.slamWindup <= 0) {
+            // Start visible red floor telegraph so players can react & dodge!
+            enemy.slamWindup = BOSS_SLAM_WINDUP_DURATION;
+            enemy.slamTargetX = this.state.squadX;
           }
         } else {
           enemy.dead = true;

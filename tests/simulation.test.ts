@@ -135,4 +135,85 @@ describe('GameSimulation', () => {
     // Either still breaking right at z >= -24+0.72 or just broken cleanly without casualty
     expect(yellowGate?.broken === true || midState.squadZ >= -24 + 0.7).toBe(true);
   });
+
+  it('pumps red negative math gates positive when shot and multiplies squad on x2 gate', () => {
+    const sim = new GameSimulation(1, 0, { startSquad: 6, damageMult: 1, bountyMult: 1 });
+    sim.startRun(1, 0);
+    expect(sim.getState().squadCount).toBe(6);
+
+    // Align straight toward the left math gate at x=-3.2, z=-38 (starts at -4)
+    sim.setTargetX(-3.2);
+    advanceSeconds(sim, 3.8);
+
+    const afterGate = sim.getState();
+    const leftGate = afterGate.mathGates.find((g) => g.id === 's1_mg_1_left');
+    expect(leftGate?.consumed).toBe(true);
+    expect(leftGate?.value ?? -1).toBeGreaterThan(0);
+    expect(afterGate.squadCount).toBeGreaterThan(6);
+  });
+
+  it('detonates explosive barrels to wipe surrounding enemy grunts and boost fever', () => {
+    const sim = new GameSimulation(1, 0, { startSquad: 8, damageMult: 1, bountyMult: 1 });
+    sim.startRun(1, 0);
+    sim.setTargetX(-1.85);
+
+    advanceSeconds(sim, 5.0);
+    const events = sim.drainEvents();
+    const barrel = sim.getState().barrels.find((b) => b.id === 's1_barrel_1');
+    expect(barrel?.exploded).toBe(true);
+    expect(events.some((e) => e.type === 'barrel_boom')).toBe(true);
+    expect(sim.getState().kills).toBeGreaterThanOrEqual(4);
+    expect(sim.getState().coinsEarned).toBeGreaterThan(0);
+  });
+
+  it('telegraphs boss ground slam so steering away dodges damage cleanly', () => {
+    const sim = new GameSimulation(1, 0, { startSquad: 1, damageMult: 1, bountyMult: 1 });
+    sim.startRun(1, 0);
+    // Farm Blue track past early hordes and AK-47 pedestal, then engage Boss #1 with rifles
+    sim.setTargetX(TRACK_X.blue);
+    advanceSeconds(sim, 6.2);
+    sim.setTargetX(-1.85);
+
+    const boss = sim.getState().enemies.find((e) => e.id === 's1_boss_1')!;
+    let dodged = false;
+    let sawWindup = false;
+    for (let i = 0; i < 600; i++) {
+      sim.step(1 / 60);
+      if (boss.slamWindup > 0) {
+        sawWindup = true;
+        sim.setTargetX(3.5);
+      }
+      const evs = sim.drainEvents();
+      if (evs.some((e) => e.type === 'boss_slam' && e.value === 0)) {
+        dodged = true;
+        break;
+      }
+      if (sim.getState().phase !== 'playing') break;
+    }
+    expect(sawWindup).toBe(true);
+    expect(dodged).toBe(true);
+  });
+
+  it('activates Overdrive x2 + Tactical Drone and cycles stage biomes across stages', () => {
+    const sim = new GameSimulation(1, 0, { startSquad: 16, damageMult: 2, bountyMult: 1 });
+    expect(sim.getState().biome).toBe('daylight');
+    sim.startRun(1, 0);
+    sim.setTargetX(TRACK_X.blue);
+    advanceSeconds(sim, 5.0);
+    sim.setTargetX(-1.85);
+    advanceSeconds(sim, 7.0);
+
+    // Confirm Overdrive fired during combat or drone projectiles spawned
+    const evs = sim.drainEvents();
+    const hadOverdrive =
+      sim.getState().overdriveTimer > 0 || evs.some((e) => e.type === 'overdrive_start');
+    expect(hadOverdrive).toBe(true);
+
+    sim.nextStage();
+    expect(sim.getState().stage).toBe(2);
+    expect(sim.getState().biome).toBe('sunset');
+    sim.nextStage();
+    expect(sim.getState().stage).toBe(3);
+    expect(sim.getState().biome).toBe('neon');
+  });
 });

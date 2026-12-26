@@ -49,6 +49,19 @@ export class SynthAudio {
         case 'tile_collect':
           this.playTileChime(ev.value ?? 1);
           break;
+        case 'math_gate':
+          if ((ev.value ?? 1) >= 0) {
+            this.playTileChime(2);
+          } else {
+            this.playBreak(130, 0.16);
+          }
+          break;
+        case 'barrel_boom':
+          this.playSlam();
+          break;
+        case 'overdrive_start':
+          this.playUpgradeFanfare('minitank');
+          break;
         case 'gate_break':
           this.playBreak(240, 0.14);
           break;

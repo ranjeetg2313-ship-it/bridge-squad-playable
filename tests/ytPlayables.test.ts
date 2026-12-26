@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getTranslations, resolveLocale } from '../src/i18n/translations';
 import {
+  DEFAULT_SAVE_DATA,
+  getMetaModifiers,
+  getMetaUpgradeCost,
   MAX_SAVE_BYTES,
   parseSaveData,
+  purchaseMetaUpgrade,
   serializeSaveData,
   YouTubePlayablesAdapter,
 } from '../src/sdk/ytPlayables';
@@ -99,10 +103,11 @@ describe('YouTubePlayablesAdapter', () => {
 
     // Saving before explicit loadData must auto-await loadData first
     await adapter.saveData({
-      version: 1,
+      ...DEFAULT_SAVE_DATA,
       bestScore: 2450,
       highestStage: 2,
       totalKills: 48,
+      coins: 120,
       hapticsEnabled: true,
     });
     expect(mock.calls.indexOf('loadData')).toBeLessThan(mock.calls.indexOf('saveData'));
@@ -110,6 +115,7 @@ describe('YouTubePlayablesAdapter', () => {
     const loaded = await adapter.loadData();
     expect(loaded.bestScore).toBe(2450);
     expect(loaded.highestStage).toBe(2);
+    expect(loaded.coins).toBe(120);
   });
 
   it('handles null localStorage safely when inside Playables sandbox', async () => {
@@ -121,10 +127,11 @@ describe('YouTubePlayablesAdapter', () => {
     try {
       await adapter.loadData();
       await adapter.saveData({
-        version: 1,
+        ...DEFAULT_SAVE_DATA,
         bestScore: 999,
         highestStage: 1,
         totalKills: 10,
+        coins: 50,
         hapticsEnabled: false,
       });
       expect(JSON.parse(mock.getCloudRaw()).bestScore).toBe(999);
@@ -164,13 +171,36 @@ describe('YouTubePlayablesAdapter', () => {
   it('guards save payload size and malformed data cleanly', () => {
     expect(parseSaveData('not-json').bestScore).toBe(0);
     const valid = serializeSaveData({
-      version: 1,
+      ...DEFAULT_SAVE_DATA,
       bestScore: 500,
       highestStage: 3,
       totalKills: 75,
+      coins: 80,
       hapticsEnabled: true,
     });
     expect(new TextEncoder().encode(valid).length).toBeLessThan(MAX_SAVE_BYTES);
+  });
+
+  it('purchases meta upgrades with coins and persists reduced coin balance', async () => {
+    const mock = createMockYTGame();
+    const adapter = new YouTubePlayablesAdapter(mock.sdk);
+    await adapter.loadData();
+
+    const cost = getMetaUpgradeCost(1);
+    const initial = { ...DEFAULT_SAVE_DATA, coins: cost + 25 };
+    const failRes = purchaseMetaUpgrade({ ...DEFAULT_SAVE_DATA, coins: 0 }, 'squad');
+    expect(failRes.ok).toBe(false);
+
+    const res = purchaseMetaUpgrade(initial, 'squad');
+    expect(res.ok).toBe(true);
+    expect(res.nextSave.squadUpgradeLevel).toBe(2);
+    expect(res.nextSave.coins).toBe(25);
+    expect(getMetaModifiers(res.nextSave).startSquad).toBe(2);
+
+    await adapter.saveData(res.nextSave);
+    const reloaded = await adapter.loadData();
+    expect(reloaded.coins).toBe(25);
+    expect(reloaded.squadUpgradeLevel).toBe(2);
   });
 
   it('resolves YouTube BCP-47 language tags to localized strings', async () => {

@@ -3,7 +3,14 @@ import { SynthAudio } from './audio/synthAudio';
 import { BridgeRenderer3D } from './game/renderer3d';
 import { GameSimulation } from './game/simulation';
 import { getTranslations } from './i18n/translations';
-import { DEFAULT_SAVE_DATA, type PlayerSaveData, YouTubePlayablesAdapter } from './sdk/ytPlayables';
+import {
+  DEFAULT_SAVE_DATA,
+  getMetaModifiers,
+  type MetaUpgradeKind,
+  type PlayerSaveData,
+  purchaseMetaUpgrade,
+  YouTubePlayablesAdapter,
+} from './sdk/ytPlayables';
 import { GameHUD } from './ui/hud';
 
 declare global {
@@ -11,7 +18,11 @@ declare global {
     __BRIDGE_SQUAD_DEBUG__?: () => {
       phase: string;
       stage: number;
+      biome: string;
       score: number;
+      coins: number;
+      fever: number;
+      overdriveTimer: number;
       squadCount: number;
       squadX: number;
       squadZ: number;
@@ -38,24 +49,32 @@ async function bootstrap(): Promise<void> {
   const audio = new SynthAudio();
   audio.setEnabled(yt.isAudioEnabled());
 
-  const sim = new GameSimulation(1, 0);
+  let saveData: PlayerSaveData = { ...DEFAULT_SAVE_DATA };
+  const sim = new GameSimulation(1, 0, getMetaModifiers(saveData));
   const renderer = new BridgeRenderer3D(viewportRoot);
 
-  let saveData: PlayerSaveData = { ...DEFAULT_SAVE_DATA };
   let translations = getTranslations('en');
   let hostPaused = false;
   let rafId = 0;
   let lastFrameTime = performance.now();
+  let creditedRunCoins = 0;
+  let creditedRunKills = 0;
 
   const persistProgress = async (submitScore: boolean): Promise<void> => {
     const state = sim.getState();
+    const coinDelta = Math.max(0, state.coinsEarned - creditedRunCoins);
+    const killDelta = Math.max(0, state.kills - creditedRunKills);
+    creditedRunCoins += coinDelta;
+    creditedRunKills += killDelta;
+
     saveData = {
-      version: 1,
+      ...saveData,
       bestScore: Math.max(saveData.bestScore, state.score),
       highestStage: Math.max(saveData.highestStage, state.stage),
-      totalKills: saveData.totalKills + state.kills,
-      hapticsEnabled: saveData.hapticsEnabled,
+      totalKills: saveData.totalKills + killDelta,
+      coins: saveData.coins + coinDelta,
     };
+    hud.setProfile(saveData, audio.isEnabled());
     await yt.saveData(saveData);
     if (submitScore && saveData.bestScore > 0) {
       await yt.sendScore(saveData.bestScore);
@@ -79,6 +98,9 @@ async function bootstrap(): Promise<void> {
     {
       onStart: () => {
         audio.unlock();
+        creditedRunCoins = 0;
+        creditedRunKills = 0;
+        sim.setModifiers(getMetaModifiers(saveData));
         sim.startRun(1, 0);
       },
       onResume: () => {
@@ -89,10 +111,14 @@ async function bootstrap(): Promise<void> {
       },
       onRestart: () => {
         audio.unlock();
+        creditedRunCoins = 0;
+        creditedRunKills = 0;
+        sim.setModifiers(getMetaModifiers(saveData));
         sim.restartStage();
       },
       onNextStage: () => {
         audio.unlock();
+        sim.setModifiers(getMetaModifiers(saveData));
         sim.nextStage();
       },
       onPauseRequest: () => {
@@ -101,7 +127,15 @@ async function bootstrap(): Promise<void> {
       },
       onToggleHaptics: () => {
         saveData = { ...saveData, hapticsEnabled: !saveData.hapticsEnabled };
-        hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, audio.isEnabled());
+        hud.setProfile(saveData, audio.isEnabled());
+        void yt.saveData(saveData);
+      },
+      onBuyUpgrade: (kind: MetaUpgradeKind) => {
+        const res = purchaseMetaUpgrade(saveData, kind);
+        if (!res.ok) return;
+        saveData = res.nextSave;
+        sim.setModifiers(getMetaModifiers(saveData));
+        hud.setProfile(saveData, audio.isEnabled());
         void yt.saveData(saveData);
       },
       onToggleLocalSound: () => {
@@ -109,7 +143,7 @@ async function bootstrap(): Promise<void> {
         audio.setEnabled(next);
         yt.setLocalAudioEnabled(next);
         if (next) audio.unlock();
-        hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, next);
+        hud.setProfile(saveData, next);
       },
     },
     yt.isInPlayablesEnv()
@@ -120,7 +154,6 @@ async function bootstrap(): Promise<void> {
   hud.update(sim.getState());
   yt.notifyFirstFrameReady();
 
-  // Subscribe to YouTube Playables lifecycle events
   yt.subscribeLifecycle({
     onPause: () => {
       hostPaused = true;
@@ -138,31 +171,29 @@ async function bootstrap(): Promise<void> {
     },
     onAudioChange: (enabled: boolean) => {
       audio.setEnabled(enabled);
-      hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, enabled);
+      hud.setProfile(saveData, enabled);
     },
   });
 
-  // Load initial cloud save and language before signaling gameReady
   try {
     const [loadedSave, locale] = await Promise.all([yt.loadData(), yt.getLanguage()]);
     saveData = loadedSave;
+    sim.setModifiers(getMetaModifiers(saveData));
     translations = getTranslations(locale);
     hud.setTranslations(translations);
-    hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, yt.isAudioEnabled());
+    hud.setProfile(saveData, yt.isAudioEnabled());
   } catch {
     yt.logError();
   }
 
   yt.notifyGameReady();
 
-  // Responsive viewport resize handling (including visualViewport on mobile Safari/Android)
   const onViewportResize = (): void => {
     renderer.resize();
   };
   window.addEventListener('resize', onViewportResize);
   window.visualViewport?.addEventListener('resize', onViewportResize);
 
-  // Pointer & touch steering on the game canvas
   let activePointerId: number | null = null;
   let lastPointerX = 0;
 
@@ -194,7 +225,6 @@ async function bootstrap(): Promise<void> {
   viewportRoot.addEventListener('pointerup', endPointerDrag);
   viewportRoot.addEventListener('pointercancel', endPointerDrag);
 
-  // Keyboard steering & Escape pause (never call preventDefault globally on Escape per Playables spec)
   const heldKeys = new Set<string>();
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
@@ -210,6 +240,9 @@ async function bootstrap(): Promise<void> {
     heldKeys.add(e.code);
     if ((e.code === 'Space' || e.code === 'Enter') && sim.getState().phase === 'title') {
       audio.unlock();
+      creditedRunCoins = 0;
+      creditedRunKills = 0;
+      sim.setModifiers(getMetaModifiers(saveData));
       sim.startRun(1, 0);
     }
   });
@@ -218,14 +251,17 @@ async function bootstrap(): Promise<void> {
     heldKeys.delete(e.code);
   });
 
-  // Expose read-only diagnostics for automated verification
   window.__BRIDGE_SQUAD_DEBUG__ = () => {
     const s = sim.getState();
     const m = renderer.getMetrics();
     return {
       phase: s.phase,
       stage: s.stage,
+      biome: s.biome,
       score: s.score,
+      coins: saveData.coins + (s.phase === 'playing' || s.phase === 'paused' ? s.coinsEarned - creditedRunCoins : 0),
+      fever: s.fever,
+      overdriveTimer: Number(s.overdriveTimer.toFixed(2)),
       squadCount: s.squadCount,
       squadX: Number(s.squadX.toFixed(2)),
       squadZ: Number(s.squadZ.toFixed(2)),
@@ -268,9 +304,9 @@ async function bootstrap(): Promise<void> {
       audio.handleSimulationEvents(events, state.weaponTier);
 
       for (const ev of events) {
-        if (ev.type === 'boss_slam') {
+        if (ev.type === 'boss_slam' || ev.type === 'barrel_boom') {
           triggerHaptic(45);
-        } else if (ev.type === 'pedestal_break') {
+        } else if (ev.type === 'pedestal_break' || ev.type === 'overdrive_start') {
           triggerHaptic(22);
         } else if (ev.type === 'victory' || ev.type === 'gameover') {
           void persistProgress(true);

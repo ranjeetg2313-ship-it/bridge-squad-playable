@@ -364,17 +364,39 @@ async function run() {
     assert(pageErrors.length === 0, `Lifecycle page errors: ${pageErrors.join('; ')}`);
     await context.close();
 
-    // 3. Standalone non-Playables fallback check
+    // 3. Standalone non-Playables fallback + meta-upgrade purchase check
     const standalone = await setupContext(
       browser,
       { width: 1280, height: 720 },
       { hasTouch: false, isMobile: false, dpr: 1 },
       false
     );
+    await standalone.page.addInitScript(() => {
+      window.localStorage.setItem(
+        'bridge_squad_playable_save_v1',
+        JSON.stringify({
+          version: 2,
+          bestScore: 400,
+          highestStage: 1,
+          totalKills: 15,
+          hapticsEnabled: true,
+          coins: 100,
+          squadUpgradeLevel: 1,
+          damageUpgradeLevel: 1,
+          incomeUpgradeLevel: 1,
+        })
+      );
+    });
     await standalone.page.goto(baseUrl, { waitUntil: 'networkidle' });
     await standalone.page.waitForFunction(() => window.__BRIDGE_SQUAD_DEBUG__?.().gameReadySent === true);
     const chipCount = await standalone.page.locator('.hud-toggle-chip').count();
     assert(chipCount === 2, `Expected haptics + sound toggles in standalone mode, got ${chipCount}`);
+    const squadUpgradeBtn = standalone.page.locator('.hud-upgrade-btn[data-upgrade="squad"]');
+    assert((await squadUpgradeBtn.isDisabled()) === false, 'Expected +SQUAD upgrade button enabled with 100 coins');
+    await squadUpgradeBtn.click();
+    const afterUpgrade = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(afterUpgrade.squadCount === 2, `Expected start squad to upgrade to 2, got ${afterUpgrade.squadCount}`);
+    assert(afterUpgrade.coins === 40, `Expected remaining coins to be 40, got ${afterUpgrade.coins}`);
     assert(standalone.consoleErrors.length === 0, 'Standalone console errors');
     assert(standalone.pageErrors.length === 0, 'Standalone page errors');
     await standalone.context.close();

@@ -1,22 +1,33 @@
 import type { UnsubscribeCallback, YTGameSDK } from '../types/ytgame';
 
 export const MAX_SAVE_BYTES = 3_145_727;
+export const MAX_UPGRADE_LEVEL = 10;
 const LOCAL_STORAGE_KEY = 'bridge_squad_playable_save_v1';
 
+export type MetaUpgradeKind = 'squad' | 'damage' | 'income';
+
 export interface PlayerSaveData {
-  version: 1;
+  version: 2;
   bestScore: number;
   highestStage: number;
   totalKills: number;
   hapticsEnabled: boolean;
+  coins: number;
+  squadUpgradeLevel: number;
+  damageUpgradeLevel: number;
+  incomeUpgradeLevel: number;
 }
 
 export const DEFAULT_SAVE_DATA: PlayerSaveData = {
-  version: 1,
+  version: 2,
   bestScore: 0,
   highestStage: 1,
   totalKills: 0,
   hapticsEnabled: true,
+  coins: 0,
+  squadUpgradeLevel: 1,
+  damageUpgradeLevel: 1,
+  incomeUpgradeLevel: 1,
 };
 
 function sanitizeNonNegativeInt(value: unknown, fallback: number): number {
@@ -24,6 +35,55 @@ function sanitizeNonNegativeInt(value: unknown, fallback: number): number {
     return fallback;
   }
   return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+}
+
+function sanitizeUpgradeLevel(value: unknown): number {
+  return Math.max(1, Math.min(MAX_UPGRADE_LEVEL, sanitizeNonNegativeInt(value, 1)));
+}
+
+export function getMetaUpgradeCost(currentLevel: number): number {
+  const lvl = Math.max(1, Math.floor(currentLevel));
+  return 60 * lvl + (lvl - 1) * 40;
+}
+
+export function getMetaModifiers(save: Readonly<PlayerSaveData>): {
+  startSquad: number;
+  damageMult: number;
+  bountyMult: number;
+} {
+  return {
+    startSquad: Math.max(1, save.squadUpgradeLevel),
+    damageMult: 1 + (save.damageUpgradeLevel - 1) * 0.15,
+    bountyMult: 1 + (save.incomeUpgradeLevel - 1) * 0.2,
+  };
+}
+
+export function purchaseMetaUpgrade(
+  save: Readonly<PlayerSaveData>,
+  kind: MetaUpgradeKind
+): { ok: boolean; nextSave: PlayerSaveData } {
+  const levelKey =
+    kind === 'squad'
+      ? 'squadUpgradeLevel'
+      : kind === 'damage'
+        ? 'damageUpgradeLevel'
+        : 'incomeUpgradeLevel';
+  const currentLevel = save[levelKey];
+  if (currentLevel >= MAX_UPGRADE_LEVEL) {
+    return { ok: false, nextSave: { ...save } };
+  }
+  const cost = getMetaUpgradeCost(currentLevel);
+  if (save.coins < cost) {
+    return { ok: false, nextSave: { ...save } };
+  }
+  return {
+    ok: true,
+    nextSave: {
+      ...save,
+      coins: save.coins - cost,
+      [levelKey]: currentLevel + 1,
+    },
+  };
 }
 
 export function parseSaveData(raw: string): PlayerSaveData {
@@ -37,11 +97,15 @@ export function parseSaveData(raw: string): PlayerSaveData {
     }
     const obj = parsed as Record<string, unknown>;
     return {
-      version: 1,
+      version: 2,
       bestScore: sanitizeNonNegativeInt(obj.bestScore, 0),
       highestStage: Math.max(1, sanitizeNonNegativeInt(obj.highestStage, 1)),
       totalKills: sanitizeNonNegativeInt(obj.totalKills, 0),
       hapticsEnabled: typeof obj.hapticsEnabled === 'boolean' ? obj.hapticsEnabled : true,
+      coins: sanitizeNonNegativeInt(obj.coins, 0),
+      squadUpgradeLevel: sanitizeUpgradeLevel(obj.squadUpgradeLevel),
+      damageUpgradeLevel: sanitizeUpgradeLevel(obj.damageUpgradeLevel),
+      incomeUpgradeLevel: sanitizeUpgradeLevel(obj.incomeUpgradeLevel),
     };
   } catch {
     return { ...DEFAULT_SAVE_DATA };
@@ -50,11 +114,15 @@ export function parseSaveData(raw: string): PlayerSaveData {
 
 export function serializeSaveData(data: PlayerSaveData): string {
   const payload = JSON.stringify({
-    version: 1,
+    version: 2,
     bestScore: sanitizeNonNegativeInt(data.bestScore, 0),
     highestStage: Math.max(1, sanitizeNonNegativeInt(data.highestStage, 1)),
     totalKills: sanitizeNonNegativeInt(data.totalKills, 0),
     hapticsEnabled: Boolean(data.hapticsEnabled),
+    coins: sanitizeNonNegativeInt(data.coins, 0),
+    squadUpgradeLevel: sanitizeUpgradeLevel(data.squadUpgradeLevel),
+    damageUpgradeLevel: sanitizeUpgradeLevel(data.damageUpgradeLevel),
+    incomeUpgradeLevel: sanitizeUpgradeLevel(data.incomeUpgradeLevel),
   });
   const byteSize = new TextEncoder().encode(payload).length;
   if (byteSize > MAX_SAVE_BYTES) {
@@ -202,11 +270,27 @@ export class YouTubePlayablesAdapter {
       await this.loadData();
     }
     this.cachedSave = {
-      version: 1,
+      version: 2,
       bestScore: Math.max(this.cachedSave.bestScore, sanitizeNonNegativeInt(next.bestScore, 0)),
-      highestStage: Math.max(this.cachedSave.highestStage, Math.max(1, sanitizeNonNegativeInt(next.highestStage, 1))),
+      highestStage: Math.max(
+        this.cachedSave.highestStage,
+        Math.max(1, sanitizeNonNegativeInt(next.highestStage, 1))
+      ),
       totalKills: Math.max(this.cachedSave.totalKills, sanitizeNonNegativeInt(next.totalKills, 0)),
       hapticsEnabled: next.hapticsEnabled,
+      coins: sanitizeNonNegativeInt(next.coins, this.cachedSave.coins),
+      squadUpgradeLevel: Math.max(
+        this.cachedSave.squadUpgradeLevel,
+        sanitizeUpgradeLevel(next.squadUpgradeLevel)
+      ),
+      damageUpgradeLevel: Math.max(
+        this.cachedSave.damageUpgradeLevel,
+        sanitizeUpgradeLevel(next.damageUpgradeLevel)
+      ),
+      incomeUpgradeLevel: Math.max(
+        this.cachedSave.incomeUpgradeLevel,
+        sanitizeUpgradeLevel(next.incomeUpgradeLevel)
+      ),
     };
     const serialized = serializeSaveData(this.cachedSave);
 
