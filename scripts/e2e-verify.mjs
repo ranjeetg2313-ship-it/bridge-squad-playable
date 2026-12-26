@@ -398,22 +398,32 @@ async function run() {
     assert(afterUpgrade.squadCount === 2, `Expected start squad to upgrade to 2, got ${afterUpgrade.squadCount}`);
     assert(afterUpgrade.coins === 40, `Expected remaining coins to be 40, got ${afterUpgrade.coins}`);
 
-    // Verify Track / Stage Selector cycles all 4 distinct environments & layouts!
+    // Verify Track / Stage Selector cycles all 8 distinct environments & layouts!
+    const expectedStages = [
+      { stage: 1, env: 'ocean_bridge', layout: 'right_tracks' },
+      { stage: 2, env: 'desert_canyon', layout: 'left_tracks' },
+      { stage: 3, env: 'toxic_swamp', layout: 'center_split' },
+      { stage: 4, env: 'arctic_glacier', layout: 'zigzag_gauntlet' },
+      { stage: 5, env: 'sunset_viaduct', layout: 'right_tracks' },
+      { stage: 6, env: 'lava_canyon', layout: 'left_tracks' },
+      { stage: 7, env: 'cyber_skyway', layout: 'center_split' },
+      { stage: 8, env: 'void_citadel', layout: 'zigzag_gauntlet' },
+    ];
     const nextTrackBtn = standalone.page.locator('button[data-stage-nav="next"]');
-    await nextTrackBtn.click();
-    const stage2Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
-    assert(stage2Diag.stage === 2 && stage2Diag.environment === 'lava_canyon' && stage2Diag.pathLayout === 'left_tracks', 'Expected Stage 2 Lava Canyon / Left Tracks');
+    for (let i = 1; i < expectedStages.length; i++) {
+      await nextTrackBtn.click();
+      const exp = expectedStages[i];
+      const diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+      assert(
+        diag.stage === exp.stage && diag.environment === exp.env && diag.pathLayout === exp.layout,
+        `Expected Stage ${exp.stage} (${exp.env} / ${exp.layout}), got ${diag.stage} (${diag.environment} / ${diag.pathLayout})`
+      );
+      if (exp.stage === 8) {
+        await standalone.page.screenshot({ path: path.join(screenshotDir, 'void-citadel-title.png') });
+      }
+    }
 
-    await nextTrackBtn.click();
-    const stage3Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
-    assert(stage3Diag.stage === 3 && stage3Diag.environment === 'cyber_skyway' && stage3Diag.pathLayout === 'center_split', 'Expected Stage 3 Cyber Skyway / Center Split');
-    await standalone.page.screenshot({ path: path.join(screenshotDir, 'cyber-skyway-title.png') });
-
-    await nextTrackBtn.click();
-    const stage4Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
-    assert(stage4Diag.stage === 4 && stage4Diag.environment === 'arctic_glacier' && stage4Diag.pathLayout === 'zigzag_gauntlet', 'Expected Stage 4 Arctic Glacier / Zigzag');
-
-    // Launch Stage 2 Lava Canyon and verify live gameplay on mirrored left tracks!
+    // Step back to Stage 6 Lava Canyon and verify live gameplay on mirrored left tracks!
     await standalone.page.locator('button[data-stage-nav="prev"]').click();
     await standalone.page.locator('button[data-stage-nav="prev"]').click();
     await standalone.page.click('.hud-btn--primary');

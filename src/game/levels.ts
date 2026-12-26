@@ -27,9 +27,13 @@ export const TRACK_X: Record<TrackColor, number> = {
 
 const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
   'ocean_bridge',
+  'desert_canyon',
+  'toxic_swamp',
+  'arctic_glacier',
+  'sunset_viaduct',
   'lava_canyon',
   'cyber_skyway',
-  'arctic_glacier',
+  'void_citadel',
 ];
 
 const LAYOUT_ROTATION: readonly PathLayout[] = [
@@ -275,8 +279,8 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const scale = 1 + (stage - 1) * 0.42;
   const environment = ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
   const pathLayout = LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
-  const forwardSpeed = Math.min(13.2, 10.6 + (stage - 1) * 0.45);
-  const length = 240 + Math.min(stage - 1, 6) * 26;
+  const forwardSpeed = Math.min(13.8, 10.6 + (stage - 1) * 0.42);
+  const length = 240 + Math.min(stage - 1, 7) * 24;
 
   const t1 = getTrackXsForLayout(pathLayout, 1);
   const t2 = getTrackXsForLayout(pathLayout, 2);
@@ -393,23 +397,43 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     createSafeObstacle(`s${stage}_safe_1`, c2, -184, safeHp),
   ];
 
-  // Stage 2+ adds slalom concrete barricades and moving spike crushers!
+  // Progressive obstacle & enemy escalation across Stages 1..8+
   if (stage >= 2) {
     obstacles.push(
       createBarricade(`s${stage}_bar_1`, c1 - 1.1, -55, 2.3, barricadeHp),
-      createSpikeCrusher(`s${stage}_spikes_1`, c1, -90, c1 - 1.8, c1 + 1.8, 2.4 + stage * 0.35),
+      createSpikeCrusher(`s${stage}_spikes_1`, c1, -90, c1 - 1.8, c1 + 1.8, 2.4 + stage * 0.25),
       createBarricade(`s${stage}_bar_2`, c2 + 1.0, -138, 2.4, Math.round(barricadeHp * 1.4))
     );
   }
   if (stage >= 3) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -176, -3.5, 3.8, 3.4 + stage * 0.35),
+      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -176, -3.5, 3.8, 3.2 + stage * 0.25),
       createSafeObstacle(`s${stage}_safe_2`, -c2 * 0.5, -(length - 44), Math.round(safeHp * 0.75))
     );
   }
   if (stage >= 4) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 36), -3.6, 3.9, 4.4)
+      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 36), -3.6, 3.9, 3.8 + stage * 0.2)
+    );
+  }
+  if (stage >= 5) {
+    obstacles.push(
+      createBarricade(`s${stage}_bar_3`, c1Alt, -72, 2.5, Math.round(barricadeHp * 1.6))
+    );
+  }
+  if (stage >= 6) {
+    obstacles.push(
+      createSpikeCrusher(`s${stage}_spikes_4`, c2Alt, -132, -3.4, 3.7, 4.4 + stage * 0.18)
+    );
+  }
+  if (stage >= 7) {
+    obstacles.push(
+      createBarricade(`s${stage}_bar_4`, 0.2, -(length - 56), 2.8, Math.round(barricadeHp * 1.85))
+    );
+  }
+  if (stage >= 8) {
+    obstacles.push(
+      createSpikeCrusher(`s${stage}_spikes_5`, 0.0, -(length - 66), -3.7, 4.0, 5.2)
     );
   }
 
@@ -433,17 +457,23 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     ...createGruntCluster(`s${stage}_h5`, 0.2, -(length - 27), 3, 6, gruntHpLate, 2.2 + stage * 0.15, true),
   ];
 
-  // Stage 2+ deploys Armored Brutes leading enemy clusters!
+  // Stage 2..8 progressively deploys Armored Brutes leading waves!
   if (stage >= 2) {
     enemies.push(
-      makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 2.2 + stage * 0.12),
-      makeBrute(`s${stage}_brute_2`, c2, -166, Math.round(bruteHp * 1.4), 2.35 + stage * 0.12, true)
+      makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 2.2 + stage * 0.1),
+      makeBrute(`s${stage}_brute_2`, c2, -166, Math.round(bruteHp * 1.4), 2.35 + stage * 0.1, true)
     );
   }
   if (stage >= 3) {
     enemies.push(
-      makeBrute(`s${stage}_brute_3`, -1.5, -(length - 30), Math.round(bruteHp * 1.7), 2.5, true),
-      makeBrute(`s${stage}_brute_4`, 1.8, -(length - 30), Math.round(bruteHp * 1.7), 2.5, true)
+      makeBrute(`s${stage}_brute_3`, -1.5, -(length - 30), Math.round(bruteHp * 1.6), 2.45, true),
+      makeBrute(`s${stage}_brute_4`, 1.8, -(length - 30), Math.round(bruteHp * 1.6), 2.45, true)
+    );
+  }
+  if (stage >= 6) {
+    enemies.push(
+      makeBrute(`s${stage}_brute_5`, c1, -46, Math.round(bruteHp * 1.8), 2.55),
+      makeBrute(`s${stage}_brute_6`, 0.2, -(length - 48), Math.round(bruteHp * 1.9), 2.6, true)
     );
   }
 

@@ -35,6 +35,52 @@ function createFloorPatternTexture(env: StageEnvironment): THREE.CanvasTexture {
         ctx.lineTo(x + 12, y + 52);
         ctx.stroke();
       }
+    } else if (env === 'desert_canyon') {
+      ctx.fillStyle = '#c98842';
+      ctx.fillRect(0, 0, size, size);
+      for (let y = 0; y < size; y += 24) {
+        ctx.strokeStyle = y % 48 === 0 ? 'rgba(255, 224, 165, 0.32)' : 'rgba(122, 68, 20, 0.25)';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(size * 0.33, y + 10, size * 0.66, y - 10, size, y);
+        ctx.stroke();
+      }
+    } else if (env === 'toxic_swamp') {
+      ctx.fillStyle = '#143018';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 36; i++) {
+        const x = (i * 67) % size;
+        const y = (i * 113) % size;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(72, 240, 88, 0.38)' : 'rgba(148, 255, 92, 0.26)';
+        ctx.beginPath();
+        ctx.arc(x, y, 8 + (i % 14), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (env === 'sunset_viaduct') {
+      ctx.fillStyle = '#241a3d';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 320; i++) {
+        const x = (i * 71) % size;
+        const y = (i * 131) % size;
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 168, 92, 0.26)' : 'rgba(120, 58, 128, 0.26)';
+        ctx.beginPath();
+        ctx.ellipse(x, y, 16 + (i % 22), 3 + (i % 4), 0.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (env === 'void_citadel') {
+      ctx.fillStyle = '#110724';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 48; i++) {
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(218, 66, 255, 0.38)' : 'rgba(98, 148, 255, 0.3)';
+        ctx.lineWidth = 2 + (i % 3);
+        const x = (i * 59) % size;
+        const y = (i * 97) % size;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 28, y + 36);
+        ctx.stroke();
+      }
     } else if (env === 'cyber_skyway') {
       ctx.fillStyle = '#091230';
       ctx.fillRect(0, 0, size, size);
@@ -92,15 +138,17 @@ function createRoadTexture(env: StageEnvironment): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    const baseColor =
-      env === 'lava_canyon'
-        ? '#2e2629'
-        : env === 'cyber_skyway'
-          ? '#1e2742'
-          : env === 'arctic_glacier'
-            ? '#647d96'
-            : '#4e5665';
-    ctx.fillStyle = baseColor;
+    const baseColors: Record<StageEnvironment, string> = {
+      ocean_bridge: '#4e5665',
+      desert_canyon: '#8a5d3b',
+      toxic_swamp: '#3a4a3a',
+      arctic_glacier: '#647d96',
+      sunset_viaduct: '#4a3d57',
+      lava_canyon: '#2e2629',
+      cyber_skyway: '#1e2742',
+      void_citadel: '#23163b',
+    };
+    ctx.fillStyle = baseColors[env];
     ctx.fillRect(0, 0, size, size);
 
     let seed = 1337;
@@ -116,8 +164,8 @@ function createRoadTexture(env: StageEnvironment): THREE.CanvasTexture {
       ctx.fillRect(x, y, 2, 2);
     }
 
-    if (env === 'cyber_skyway') {
-      ctx.fillStyle = 'rgba(56, 232, 255, 0.25)';
+    if (env === 'cyber_skyway' || env === 'void_citadel') {
+      ctx.fillStyle = env === 'void_citadel' ? 'rgba(218, 72, 255, 0.3)' : 'rgba(56, 232, 255, 0.25)';
       ctx.fillRect(10, 0, 6, size);
       ctx.fillRect(size - 16, 0, 6, size);
     }
@@ -380,6 +428,50 @@ const ENV_PALETTES: Record<
     towerColor: 0x7183a0,
     deckColor: 0x3b4557,
   },
+  desert_canyon: {
+    sky: 0xc27b3c,
+    fog: 0xb36d34,
+    floorColor: 0xd99b52,
+    floorEmissive: 0x261205,
+    sun: 0xffe4b8,
+    rim: 0xffb361,
+    railColor: 0xc29c72,
+    towerColor: 0x8c4e2a,
+    deckColor: 0x66402a,
+  },
+  toxic_swamp: {
+    sky: 0x1b3822,
+    fog: 0x18301e,
+    floorColor: 0x2c6e35,
+    floorEmissive: 0x144717,
+    sun: 0xd9ffcb,
+    rim: 0x5eff72,
+    railColor: 0x688565,
+    towerColor: 0x3c4f38,
+    deckColor: 0x293629,
+  },
+  arctic_glacier: {
+    sky: 0x5c96bd,
+    fog: 0x528ab0,
+    floorColor: 0x2375a6,
+    floorEmissive: 0x092438,
+    sun: 0xf6fbff,
+    rim: 0x99ebff,
+    railColor: 0xdbeeff,
+    towerColor: 0x89abc7,
+    deckColor: 0x4d647a,
+  },
+  sunset_viaduct: {
+    sky: 0x75335c,
+    fog: 0x692d55,
+    floorColor: 0x302454,
+    floorEmissive: 0x220c38,
+    sun: 0xffb063,
+    rim: 0xff6e96,
+    railColor: 0xd1b39e,
+    towerColor: 0x573a5e,
+    deckColor: 0x3c2c47,
+  },
   lava_canyon: {
     sky: 0x45151a,
     fog: 0x3d1316,
@@ -402,16 +494,16 @@ const ENV_PALETTES: Record<
     towerColor: 0x2c3e75,
     deckColor: 0x1c2540,
   },
-  arctic_glacier: {
-    sky: 0x5c96bd,
-    fog: 0x528ab0,
-    floorColor: 0x2375a6,
-    floorEmissive: 0x092438,
-    sun: 0xf6fbff,
-    rim: 0x99ebff,
-    railColor: 0xdbeeff,
-    towerColor: 0x89abc7,
-    deckColor: 0x4d647a,
+  void_citadel: {
+    sky: 0x190830,
+    fog: 0x16062b,
+    floorColor: 0x3a1469,
+    floorEmissive: 0x240747,
+    sun: 0xedd6ff,
+    rim: 0xdf4dff,
+    railColor: 0xc25eff,
+    towerColor: 0x331c54,
+    deckColor: 0x1e1133,
   },
 };
 
@@ -621,7 +713,9 @@ export class BridgeRenderer3D {
 
     this.updateCamera(state);
     this.floorMesh.position.z = state.squadZ - 75;
-    this.floorTex.offset.y -= frameDt * (state.environment === 'cyber_skyway' ? 0.3 : 0.14);
+    const scrollSpeed =
+      state.environment === 'cyber_skyway' || state.environment === 'void_citadel' ? 0.3 : 0.14;
+    this.floorTex.offset.y -= frameDt * scrollSpeed;
     this.floorTex.offset.x = Math.sin(state.elapsed * 0.4) * 0.04;
 
     this.updateSquadVisuals(state);
@@ -872,7 +966,12 @@ export class BridgeRenderer3D {
     // Guardrails & batched posts
     const railMat = new THREE.MeshStandardMaterial({
       color: pal.railColor,
-      emissive: state.environment === 'cyber_skyway' ? 0x0e5e78 : 0x000000,
+      emissive:
+        state.environment === 'cyber_skyway'
+          ? 0x0e5e78
+          : state.environment === 'void_citadel'
+            ? 0x4a1070
+            : 0x000000,
       metalness: 0.55,
       roughness: 0.35,
     });
@@ -971,7 +1070,51 @@ export class BridgeRenderer3D {
 
     const count = 16;
     const dummy = new THREE.Object3D();
-    if (env === 'lava_canyon') {
+    if (env === 'desert_canyon') {
+      const mesaGeo = new THREE.CylinderGeometry(2.2, 4.4, 9.5, 7);
+      const mesaMat = new THREE.MeshStandardMaterial({ color: 0xa6582e, roughness: 0.9 });
+      const inst = new THREE.InstancedMesh(mesaGeo, mesaMat, count);
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        dummy.position.set(side * (10 + (i % 3) * 3.5), 0.5, -14 - i * (stageLength / count));
+        dummy.scale.set(1 + (i % 2) * 0.4, 0.7 + (i % 3) * 0.3, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      this.stageRoot.add(inst);
+    } else if (env === 'toxic_swamp') {
+      const vatGeo = new THREE.CylinderGeometry(1.5, 1.8, 5.5, 8);
+      const vatMat = new THREE.MeshStandardMaterial({
+        color: 0x2c4732,
+        emissive: 0x164a19,
+        roughness: 0.65,
+      });
+      const inst = new THREE.InstancedMesh(vatGeo, vatMat, count);
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        dummy.position.set(side * (8.5 + (i % 3) * 2.8), -0.6, -14 - i * (stageLength / count));
+        dummy.scale.set(1, 0.8 + (i % 3) * 0.35, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      this.stageRoot.add(inst);
+    } else if (env === 'sunset_viaduct') {
+      const lampGeo = new THREE.CylinderGeometry(0.28, 0.38, 10, 6);
+      const lampMat = new THREE.MeshStandardMaterial({
+        color: 0x452d4f,
+        emissive: 0x5c2d12,
+        roughness: 0.5,
+      });
+      const inst = new THREE.InstancedMesh(lampGeo, lampMat, count);
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        dummy.position.set(side * 6.4, 3.0, -12 - i * (stageLength / count));
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      this.stageRoot.add(inst);
+    } else if (env === 'lava_canyon') {
       const spireGeo = new THREE.ConeGeometry(2.8, 12, 5);
       const spireMat = new THREE.MeshStandardMaterial({ color: 0x381c1a, roughness: 0.92 });
       const inst = new THREE.InstancedMesh(spireGeo, spireMat, count);
@@ -995,6 +1138,22 @@ export class BridgeRenderer3D {
         const side = i % 2 === 0 ? -1 : 1;
         dummy.position.set(side * (10.5 + (i % 3) * 3), 2.5, -14 - i * (stageLength / count));
         dummy.scale.set(1, 0.7 + (i % 4) * 0.3, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      this.stageRoot.add(inst);
+    } else if (env === 'void_citadel') {
+      const obeliskGeo = new THREE.ConeGeometry(2.4, 15, 4);
+      const obeliskMat = new THREE.MeshStandardMaterial({
+        color: 0x220c3b,
+        emissive: 0x521287,
+        roughness: 0.3,
+      });
+      const inst = new THREE.InstancedMesh(obeliskGeo, obeliskMat, count);
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        dummy.position.set(side * (10.5 + (i % 3) * 3), 3.0, -14 - i * (stageLength / count));
+        dummy.scale.set(1, 0.8 + (i % 3) * 0.35, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       }

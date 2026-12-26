@@ -194,12 +194,10 @@ describe('GameSimulation', () => {
     expect(dodged).toBe(true);
   });
 
-  it('activates Overdrive x2 + Tactical Drone and cycles environments, layouts, and difficulty per stage', () => {
+  it('activates Overdrive x2 + Tactical Drone and cycles 8 unique environments and escalating difficulty across Stages 1..8', () => {
     const sim = new GameSimulation(1, 0, { startSquad: 16, damageMult: 2, bountyMult: 1 });
     expect(sim.getState().environment).toBe('ocean_bridge');
     expect(sim.getState().pathLayout).toBe('right_tracks');
-    const stage1Speed = sim.getState().forwardSpeed;
-    const stage1BossHp = sim.getState().enemies.find((e) => e.kind === 'boss')!.maxHp;
 
     sim.startRun(1, 0);
     sim.setTargetX(TRACK_X.blue);
@@ -212,32 +210,38 @@ describe('GameSimulation', () => {
       sim.getState().overdriveTimer > 0 || evs.some((e) => e.type === 'overdrive_start');
     expect(hadOverdrive).toBe(true);
 
-    // Stage 2: Lava Canyon with Left Tracks, Brutes, Barricades, and Moving Spikes
-    sim.nextStage();
-    const s2 = sim.getState();
-    expect(s2.stage).toBe(2);
-    expect(s2.environment).toBe('lava_canyon');
-    expect(s2.pathLayout).toBe('left_tracks');
-    expect(s2.forwardSpeed).toBeGreaterThan(stage1Speed);
-    expect(s2.enemies.find((e) => e.kind === 'boss')!.maxHp).toBeGreaterThan(stage1BossHp);
-    expect(s2.enemies.some((e) => e.kind === 'brute')).toBe(true);
-    expect(s2.obstacles.some((o) => o.kind === 'barricade')).toBe(true);
-    expect(s2.obstacles.some((o) => o.kind === 'spikes')).toBe(true);
+    // Verify Stages 1 through 8 all have 8 distinct environments and strictly increasing difficulty
+    const expectedEnvs = [
+      'ocean_bridge',
+      'desert_canyon',
+      'toxic_swamp',
+      'arctic_glacier',
+      'sunset_viaduct',
+      'lava_canyon',
+      'cyber_skyway',
+      'void_citadel',
+    ] as const;
 
-    // Stage 3: Cyber Skyway with Center Split Tracks
-    sim.nextStage();
-    const s3 = sim.getState();
-    expect(s3.stage).toBe(3);
-    expect(s3.environment).toBe('cyber_skyway');
-    expect(s3.pathLayout).toBe('center_split');
-    expect(s3.forwardSpeed).toBeGreaterThan(s2.forwardSpeed);
+    let prevSpeed = 0;
+    let prevBossHp = 0;
+    let prevObstacles = 0;
+    const seenEnvs = new Set<string>();
 
-    // Stage 4: Arctic Glacier with Zigzag Gauntlet
-    sim.nextStage();
-    const s4 = sim.getState();
-    expect(s4.stage).toBe(4);
-    expect(s4.environment).toBe('arctic_glacier');
-    expect(s4.pathLayout).toBe('zigzag_gauntlet');
+    for (let stage = 1; stage <= 8; stage++) {
+      const probe = new GameSimulation(stage, 0);
+      const st = probe.getState();
+      expect(st.environment).toBe(expectedEnvs[stage - 1]);
+      seenEnvs.add(st.environment);
+      expect(st.forwardSpeed).toBeGreaterThan(prevSpeed);
+      const bossHp = st.enemies.find((e) => e.kind === 'boss')!.maxHp;
+      expect(bossHp).toBeGreaterThan(prevBossHp);
+      expect(st.obstacles.length).toBeGreaterThanOrEqual(prevObstacles);
+
+      prevSpeed = st.forwardSpeed;
+      prevBossHp = bossHp;
+      prevObstacles = st.obstacles.length;
+    }
+    expect(seenEnvs.size).toBe(8);
   });
 
   it('patrols indestructible spike crushers and damages squad on contact', () => {

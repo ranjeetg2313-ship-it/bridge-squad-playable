@@ -4,7 +4,15 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 export type PedestalReward = 'ak47' | 'minigun' | 'minitank' | 'chest';
 export type EnemyKind = 'grunt' | 'brute' | 'boss';
 export type BulletStyle = 'gold' | 'cyan' | 'heavy' | 'shell' | 'drone';
-export type StageEnvironment = 'ocean_bridge' | 'lava_canyon' | 'cyber_skyway' | 'arctic_glacier';
+export type StageEnvironment =
+  | 'ocean_bridge'
+  | 'desert_canyon'
+  | 'toxic_swamp'
+  | 'arctic_glacier'
+  | 'sunset_viaduct'
+  | 'lava_canyon'
+  | 'cyber_skyway'
+  | 'void_citadel';
 export type PathLayout = 'right_tracks' | 'left_tracks' | 'center_split' | 'zigzag_gauntlet';
 export type ObstacleKind = 'safe' | 'barricade' | 'spikes';
 

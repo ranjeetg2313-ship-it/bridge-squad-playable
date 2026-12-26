@@ -416,9 +416,13 @@ export class GameHUD {
   private formatEnvironment(env: StageEnvironment): string {
     const map: Record<StageEnvironment, string> = {
       ocean_bridge: this.t.envOcean,
+      desert_canyon: this.t.envDesert,
+      toxic_swamp: this.t.envSwamp,
+      arctic_glacier: this.t.envArctic,
+      sunset_viaduct: this.t.envSunset,
       lava_canyon: this.t.envLava,
       cyber_skyway: this.t.envCyber,
-      arctic_glacier: this.t.envArctic,
+      void_citadel: this.t.envVoid,
     };
     return map[env];
   }
