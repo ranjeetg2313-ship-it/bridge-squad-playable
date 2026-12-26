@@ -241,20 +241,27 @@ async function bootstrap(): Promise<void> {
   };
 
   let lastPersistedScore = saveData.bestScore;
+  let simAccum = 0;
+  const FIXED_STEP = 1 / 60;
 
   const tick = (now: number): void => {
     rafId = requestAnimationFrame(tick);
-    const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+    const frameDt = Math.min(0.12, Math.max(0, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
 
     if (!hostPaused && sim.getState().phase === 'playing') {
       let keyDir = 0;
       if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) keyDir -= 1;
       if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) keyDir += 1;
-      if (keyDir !== 0) {
-        sim.shiftTargetX(keyDir * 9.5 * dt);
+
+      simAccum += frameDt;
+      while (simAccum >= FIXED_STEP) {
+        if (keyDir !== 0) {
+          sim.shiftTargetX(keyDir * 9.5 * FIXED_STEP);
+        }
+        sim.step(FIXED_STEP);
+        simAccum -= FIXED_STEP;
       }
-      sim.step(dt);
 
       const events = sim.drainEvents();
       const state = sim.getState();

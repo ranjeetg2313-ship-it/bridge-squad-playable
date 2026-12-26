@@ -258,6 +258,7 @@ export class GameHUD {
   private syncModal(state: Readonly<SimulationState>): void {
     const phase = state.phase;
     this.modalBackdrop.classList.toggle('hidden', phase === 'playing');
+    this.modalBackdrop.classList.toggle('hud-modal-backdrop--title', phase === 'title');
     if (phase === 'playing') return;
 
     this.modalTitleEl.className = 'hud-title';

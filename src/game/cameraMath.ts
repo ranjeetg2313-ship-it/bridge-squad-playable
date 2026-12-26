@@ -11,9 +11,9 @@ export interface ViewportMetrics {
   isPortrait: boolean;
 }
 
-const BRIDGE_VISUAL_WIDTH = 11.4;
+const BRIDGE_VISUAL_WIDTH = 11.2;
 const MIN_VERTICAL_FOV_DEG = 42;
-const MAX_VERTICAL_FOV_DEG = 78;
+const MAX_VERTICAL_FOV_DEG = 76;
 const BASE_HORIZONTAL_FOV_RAD = (64 * Math.PI) / 180;
 
 export function sanitizeViewportSize(rawWidth: number, rawHeight: number): { width: number; height: number } {
@@ -30,9 +30,9 @@ export function clampDpr(rawDpr: number): number {
 }
 
 /**
- * Computes camera FOV and chase rig distances across arbitrary aspect ratios
+ * Computes elevated 3D chase camera FOV and rig distances across arbitrary aspect ratios
  * (9:21 mobile portrait, 9:16 shorts, 1:1 square, 4:3 tablet, 16:9 desktop, 21:9 ultrawide)
- * so all 4 bridge lanes stay visible without clipping or tiny framing.
+ * keeping all 4 bridge lanes framed and soldiers/bosses large and legible.
  */
 export function computeResponsiveCameraMetrics(
   rawWidth: number,
@@ -45,13 +45,11 @@ export function computeResponsiveCameraMetrics(
   const isPortrait = aspect < 0.95;
   const isCompactHeight = height <= 460 && width > height;
 
-  // Target a comfortable horizontal FOV that fits the entire 11.4-unit bridge width
-  // while gradually tightening distance on wide screens so the squad stays heroic.
   let desiredHfov = BASE_HORIZONTAL_FOV_RAD;
   if (aspect < 0.65) {
-    desiredHfov = (56 * Math.PI) / 180;
+    desiredHfov = (58 * Math.PI) / 180;
   } else if (aspect > 1.55) {
-    desiredHfov = (74 * Math.PI) / 180;
+    desiredHfov = (72 * Math.PI) / 180;
   }
 
   const tanHalfHfov = Math.tan(desiredHfov / 2);
@@ -61,14 +59,15 @@ export function computeResponsiveCameraMetrics(
 
   const halfVfovRad = (fovDeg * Math.PI) / 360;
   const actualTanHalfHfov = Math.tan(halfVfovRad) * aspect;
-  const requiredDistanceForWidth = (BRIDGE_VISUAL_WIDTH * 0.56) / Math.max(actualTanHalfHfov, 0.22);
+  const requiredDistanceForWidth = (BRIDGE_VISUAL_WIDTH * 0.52) / Math.max(actualTanHalfHfov, 0.22);
 
+  // Tight elevated chase framing so the bridge fills the viewport cleanly like the Short
   const cameraDistance = isPortrait
-    ? Math.min(20.5, Math.max(13.5, requiredDistanceForWidth * 0.94))
-    : Math.min(16.0, Math.max(11.6, requiredDistanceForWidth * 0.88));
+    ? Math.min(16.8, Math.max(11.6, requiredDistanceForWidth * 0.92))
+    : Math.min(14.0, Math.max(9.8, requiredDistanceForWidth * 0.85));
 
-  const cameraHeight = isPortrait ? cameraDistance * 0.72 : cameraDistance * 0.68;
-  const lookAheadZ = isPortrait ? -11.5 : -10.0;
+  const cameraHeight = isPortrait ? cameraDistance * 0.84 : cameraDistance * 0.78;
+  const lookAheadZ = isPortrait ? -8.6 : -8.0;
 
   return {
     width,

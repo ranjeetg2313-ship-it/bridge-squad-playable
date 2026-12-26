@@ -94,7 +94,6 @@ body,
   border-radius: 999px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  backdrop-filter: blur(8px);
   font-weight: 700;
   font-size: clamp(12px, 2.2vw, 15px);
   line-height: 1.1;
@@ -192,9 +191,15 @@ body,
   justify-content: center;
   padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
     max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
-  background: rgba(4, 12, 26, 0.52);
+  background: rgba(4, 12, 26, 0.48);
   pointer-events: auto;
   z-index: 20;
+}
+
+.hud-modal-backdrop--title {
+  background: linear-gradient(180deg, rgba(6, 16, 34, 0.06) 0%, rgba(6, 16, 34, 0.34) 100%);
+  align-items: flex-end;
+  padding-bottom: max(22px, 5dvh);
 }
 
 .hud-modal-backdrop.hidden {
@@ -202,18 +207,18 @@ body,
 }
 
 .hud-card {
-  width: min(420px, 100%);
-  max-height: 90dvh;
+  width: min(400px, 100%);
+  max-height: 88dvh;
   overflow-y: auto;
-  padding: clamp(18px, 3.6vw, 28px);
+  padding: clamp(16px, 3.2vw, 24px);
   border-radius: 22px;
-  background: linear-gradient(165deg, rgba(16, 33, 62, 0.96), rgba(9, 19, 38, 0.98));
+  background: linear-gradient(165deg, rgba(16, 33, 62, 0.9), rgba(9, 19, 38, 0.94));
   border: 1.5px solid var(--panel-border);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
   text-align: center;
   display: flex;
   flex-direction: column;
-  gap: clamp(10px, 2vh, 16px);
+  gap: clamp(10px, 1.8vh, 14px);
 }
 
 .hud-title {

@@ -284,7 +284,7 @@ async function run() {
           return d.squadZ < -32 && d.squadCount >= 4;
         },
         null,
-        { timeout: 10000 }
+        { polling: 100, timeout: 18000 }
       );
 
       // Steer left into the Combat Lane to engage red enemies and pedestals
