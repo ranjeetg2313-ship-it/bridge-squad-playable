@@ -1,0 +1,294 @@
+import './styles.css';
+import { SynthAudio } from './audio/synthAudio';
+import { BridgeRenderer3D } from './game/renderer3d';
+import { GameSimulation } from './game/simulation';
+import { getTranslations } from './i18n/translations';
+import { DEFAULT_SAVE_DATA, type PlayerSaveData, YouTubePlayablesAdapter } from './sdk/ytPlayables';
+import { GameHUD } from './ui/hud';
+
+declare global {
+  interface Window {
+    __BRIDGE_SQUAD_DEBUG__?: () => {
+      phase: string;
+      stage: number;
+      score: number;
+      squadCount: number;
+      squadX: number;
+      squadZ: number;
+      weaponTier: string;
+      hasMiniTank: boolean;
+      inPlayablesEnv: boolean;
+      firstFrameSent: boolean;
+      gameReadySent: boolean;
+      webglAvailable: boolean;
+      viewportWidth: number;
+      viewportHeight: number;
+    };
+  }
+}
+
+async function bootstrap(): Promise<void> {
+  const viewportRoot = document.getElementById('viewport-root');
+  const hudRoot = document.getElementById('hud-root');
+  if (!viewportRoot || !hudRoot) {
+    throw new Error('Missing root containers (#viewport-root / #hud-root)');
+  }
+
+  const yt = new YouTubePlayablesAdapter();
+  const audio = new SynthAudio();
+  audio.setEnabled(yt.isAudioEnabled());
+
+  const sim = new GameSimulation(1, 0);
+  const renderer = new BridgeRenderer3D(viewportRoot);
+
+  let saveData: PlayerSaveData = { ...DEFAULT_SAVE_DATA };
+  let translations = getTranslations('en');
+  let hostPaused = false;
+  let rafId = 0;
+  let lastFrameTime = performance.now();
+
+  const persistProgress = async (submitScore: boolean): Promise<void> => {
+    const state = sim.getState();
+    saveData = {
+      version: 1,
+      bestScore: Math.max(saveData.bestScore, state.score),
+      highestStage: Math.max(saveData.highestStage, state.stage),
+      totalKills: saveData.totalKills + state.kills,
+      hapticsEnabled: saveData.hapticsEnabled,
+    };
+    await yt.saveData(saveData);
+    if (submitScore && saveData.bestScore > 0) {
+      await yt.sendScore(saveData.bestScore);
+    }
+  };
+
+  const triggerHaptic = (ms: number): void => {
+    if (!saveData.hapticsEnabled) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms);
+      }
+    } catch {
+      // Haptics optional across devices
+    }
+  };
+
+  const hud = new GameHUD(
+    hudRoot,
+    translations,
+    {
+      onStart: () => {
+        audio.unlock();
+        sim.startRun(1, 0);
+      },
+      onResume: () => {
+        audio.unlock();
+        if (!hostPaused) {
+          sim.resume();
+        }
+      },
+      onRestart: () => {
+        audio.unlock();
+        sim.restartStage();
+      },
+      onNextStage: () => {
+        audio.unlock();
+        sim.nextStage();
+      },
+      onPauseRequest: () => {
+        sim.pause();
+        void persistProgress(false);
+      },
+      onToggleHaptics: () => {
+        saveData = { ...saveData, hapticsEnabled: !saveData.hapticsEnabled };
+        hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, audio.isEnabled());
+        void yt.saveData(saveData);
+      },
+      onToggleLocalSound: () => {
+        const next = !audio.isEnabled();
+        audio.setEnabled(next);
+        yt.setLocalAudioEnabled(next);
+        if (next) audio.unlock();
+        hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, next);
+      },
+    },
+    yt.isInPlayablesEnv()
+  );
+
+  // Paint initial frame and signal YouTube Playables firstFrameReady immediately
+  renderer.render(sim.getState());
+  hud.update(sim.getState());
+  yt.notifyFirstFrameReady();
+
+  // Subscribe to YouTube Playables lifecycle events
+  yt.subscribeLifecycle({
+    onPause: () => {
+      hostPaused = true;
+      audio.setPaused(true);
+      sim.pause();
+      hud.update(sim.getState());
+      void persistProgress(false);
+    },
+    onResume: () => {
+      hostPaused = false;
+      audio.setPaused(false);
+      lastFrameTime = performance.now();
+      sim.resume();
+      hud.update(sim.getState());
+    },
+    onAudioChange: (enabled: boolean) => {
+      audio.setEnabled(enabled);
+      hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, enabled);
+    },
+  });
+
+  // Load initial cloud save and language before signaling gameReady
+  try {
+    const [loadedSave, locale] = await Promise.all([yt.loadData(), yt.getLanguage()]);
+    saveData = loadedSave;
+    translations = getTranslations(locale);
+    hud.setTranslations(translations);
+    hud.setPreferences(saveData.bestScore, saveData.hapticsEnabled, yt.isAudioEnabled());
+  } catch {
+    yt.logError();
+  }
+
+  yt.notifyGameReady();
+
+  // Responsive viewport resize handling (including visualViewport on mobile Safari/Android)
+  const onViewportResize = (): void => {
+    renderer.resize();
+  };
+  window.addEventListener('resize', onViewportResize);
+  window.visualViewport?.addEventListener('resize', onViewportResize);
+
+  // Pointer & touch steering on the game canvas
+  let activePointerId: number | null = null;
+  let lastPointerX = 0;
+
+  viewportRoot.addEventListener('pointerdown', (e: PointerEvent) => {
+    audio.unlock();
+    if (sim.getState().phase !== 'playing') return;
+    activePointerId = e.pointerId;
+    lastPointerX = e.clientX;
+    try {
+      viewportRoot.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active capture
+    }
+  });
+
+  viewportRoot.addEventListener('pointermove', (e: PointerEvent) => {
+    if (activePointerId !== e.pointerId || sim.getState().phase !== 'playing') return;
+    const width = Math.max(240, renderer.getMetrics().width);
+    const deltaNorm = (e.clientX - lastPointerX) / width;
+    lastPointerX = e.clientX;
+    sim.shiftTargetX(deltaNorm * 11.5);
+  });
+
+  const endPointerDrag = (e: PointerEvent): void => {
+    if (activePointerId === e.pointerId) {
+      activePointerId = null;
+    }
+  };
+  viewportRoot.addEventListener('pointerup', endPointerDrag);
+  viewportRoot.addEventListener('pointercancel', endPointerDrag);
+
+  // Keyboard steering & Escape pause (never call preventDefault globally on Escape per Playables spec)
+  const heldKeys = new Set<string>();
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      const phase = sim.getState().phase;
+      if (phase === 'playing') {
+        sim.pause();
+        void persistProgress(false);
+      } else if (phase === 'paused' && !hostPaused) {
+        sim.resume();
+      }
+      return;
+    }
+    heldKeys.add(e.code);
+    if ((e.code === 'Space' || e.code === 'Enter') && sim.getState().phase === 'title') {
+      audio.unlock();
+      sim.startRun(1, 0);
+    }
+  });
+
+  window.addEventListener('keyup', (e: KeyboardEvent) => {
+    heldKeys.delete(e.code);
+  });
+
+  // Expose read-only diagnostics for automated verification
+  window.__BRIDGE_SQUAD_DEBUG__ = () => {
+    const s = sim.getState();
+    const m = renderer.getMetrics();
+    return {
+      phase: s.phase,
+      stage: s.stage,
+      score: s.score,
+      squadCount: s.squadCount,
+      squadX: Number(s.squadX.toFixed(2)),
+      squadZ: Number(s.squadZ.toFixed(2)),
+      weaponTier: s.weaponTier,
+      hasMiniTank: s.hasMiniTank,
+      inPlayablesEnv: yt.isInPlayablesEnv(),
+      firstFrameSent: yt.hasSentFirstFrame(),
+      gameReadySent: yt.hasSentGameReady(),
+      webglAvailable: renderer.isWebGLAvailable(),
+      viewportWidth: m.width,
+      viewportHeight: m.height,
+    };
+  };
+
+  let lastPersistedScore = saveData.bestScore;
+
+  const tick = (now: number): void => {
+    rafId = requestAnimationFrame(tick);
+    const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+
+    if (!hostPaused && sim.getState().phase === 'playing') {
+      let keyDir = 0;
+      if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) keyDir -= 1;
+      if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) keyDir += 1;
+      if (keyDir !== 0) {
+        sim.shiftTargetX(keyDir * 9.5 * dt);
+      }
+      sim.step(dt);
+
+      const events = sim.drainEvents();
+      const state = sim.getState();
+      audio.handleSimulationEvents(events, state.weaponTier);
+
+      for (const ev of events) {
+        if (ev.type === 'boss_slam') {
+          triggerHaptic(45);
+        } else if (ev.type === 'pedestal_break') {
+          triggerHaptic(22);
+        } else if (ev.type === 'victory' || ev.type === 'gameover') {
+          void persistProgress(true);
+          lastPersistedScore = Math.max(lastPersistedScore, state.score);
+        }
+      }
+
+      if (state.score > lastPersistedScore + 300) {
+        lastPersistedScore = state.score;
+        void persistProgress(false);
+      }
+    }
+
+    renderer.render(sim.getState());
+    hud.update(sim.getState());
+  };
+
+  rafId = requestAnimationFrame(tick);
+
+  window.addEventListener('pagehide', () => {
+    cancelAnimationFrame(rafId);
+    yt.disposeSubscriptions();
+    audio.dispose();
+    renderer.dispose();
+  });
+}
+
+void bootstrap();

@@ -1,0 +1,32 @@
+{
+  "name": "bridge-squad-playable",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bridge Squad: Army Rush — 3D crowd-runner shooter built for YouTube Playables",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run --reporter=verbose",
+    "test:e2e": "node scripts/e2e-verify.mjs",
+    "pack:playable": "node scripts/pack-playable.mjs",
+    "test:all": "npm run typecheck && npm run lint && npm run test && npm run build && npm run pack:playable && npm run test:e2e"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/three": "^0.188.0",
+    "eslint": "^10.17.0",
+    "jsdom": "^29.1.1",
+    "playwright": "^1.66.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.6",
+    "vitest": "^4.1.12"
+  }
+}

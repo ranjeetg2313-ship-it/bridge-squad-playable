@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+import { SQUAD_MAX_X, SQUAD_MIN_X, TRACK_X } from '../src/game/levels';
+import { GameSimulation } from '../src/game/simulation';
+
+function advanceSeconds(sim: GameSimulation, seconds: number, stepSize = 1 / 60): void {
+  const steps = Math.round(seconds / stepSize);
+  for (let i = 0; i < steps; i++) {
+    sim.step(stepSize);
+  }
+}
+
+describe('GameSimulation', () => {
+  it('starts on title screen with 1 soldier and advances only when playing', () => {
+    const sim = new GameSimulation(1, 0);
+    expect(sim.getState().phase).toBe('title');
+    expect(sim.getState().squadCount).toBe(1);
+    expect(sim.getState().weaponTier).toBe('rifle');
+
+    advanceSeconds(sim, 1);
+    expect(sim.getState().squadZ).toBe(0);
+
+    sim.startRun(1, 0);
+    expect(sim.getState().phase).toBe('playing');
+    advanceSeconds(sim, 0.2);
+    expect(sim.getState().squadZ).toBeLessThan(0);
+    expect(sim.getState().projectiles.length).toBeGreaterThan(0);
+    expect(sim.drainEvents().some((e) => e.type === 'shoot')).toBe(true);
+  });
+
+  it('clamps squad steering within bridge lane boundaries', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+
+    sim.setTargetX(-999);
+    advanceSeconds(sim, 0.8);
+    expect(sim.getState().squadX).toBeGreaterThanOrEqual(SQUAD_MIN_X);
+    expect(sim.getState().squadX).toBeLessThanOrEqual(SQUAD_MIN_X + 0.05);
+
+    sim.setTargetX(999);
+    advanceSeconds(sim, 0.8);
+    expect(sim.getState().squadX).toBeLessThanOrEqual(SQUAD_MAX_X);
+    expect(sim.getState().squadX).toBeGreaterThanOrEqual(SQUAD_MAX_X - 0.05);
+  });
+
+  it('breaks the initial Blue gate 2 and collects +1/+2 tiles to grow the squad', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+    sim.setTargetX(TRACK_X.blue);
+
+    // Run ~4.2 seconds straight down the Blue track
+    advanceSeconds(sim, 4.2);
+
+    const state = sim.getState();
+    const blueGate = state.gates.find((g) => g.id === 's1_gate_blue_1');
+    expect(blueGate?.broken).toBe(true);
+    expect(state.squadCount).toBeGreaterThan(8);
+    expect(state.score).toBeGreaterThan(100);
+  });
+
+  it('freezes simulation cleanly when paused and resumes without losing progress', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+    advanceSeconds(sim, 1.0);
+    const zBeforePause = sim.getState().squadZ;
+    const scoreBeforePause = sim.getState().score;
+
+    sim.pause();
+    expect(sim.getState().phase).toBe('paused');
+    advanceSeconds(sim, 2.0);
+    expect(sim.getState().squadZ).toBe(zBeforePause);
+    expect(sim.getState().score).toBe(scoreBeforePause);
+
+    sim.resume();
+    expect(sim.getState().phase).toBe('playing');
+    advanceSeconds(sim, 0.5);
+    expect(sim.getState().squadZ).toBeLessThan(zBeforePause);
+  });
+
+  it('upgrades weapons from AK-47 and Minigun pedestals and clears Stage 1 with tactical steering', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+
+    // 1. Farm Blue track first (~5.5s)
+    sim.setTargetX(TRACK_X.blue);
+    advanceSeconds(sim, 5.5);
+    expect(sim.getState().squadCount).toBeGreaterThanOrEqual(12);
+
+    // 2. Cut into combat lane to break AK-47 pedestal & fight Boss #1
+    sim.setTargetX(-2.0);
+    advanceSeconds(sim, 7.5);
+    expect(sim.getState().weaponTier === 'ak47' || sim.getState().weaponTier === 'minigun').toBe(true);
+
+    // 3. Grab second Yellow reinforcement strip briefly, then finish combat lane
+    sim.setTargetX(TRACK_X.yellow);
+    advanceSeconds(sim, 2.8);
+    sim.setTargetX(-2.6);
+    advanceSeconds(sim, 14);
+
+    const state = sim.getState();
+    expect(state.phase).toBe('victory');
+    expect(state.score).toBeGreaterThan(1500);
+    expect(Number.isInteger(state.score)).toBe(true);
+
+    // Advance to Stage 2 preserving cumulative score
+    const stage1Score = state.score;
+    sim.nextStage();
+    expect(sim.getState().stage).toBe(2);
+    expect(sim.getState().phase).toBe('playing');
+    expect(sim.getState().score).toBe(stage1Score);
+  });
+
+  it('wipes an underpowered squad with a red shockwave and turns troopers gray on gameover', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+    // Steer straight into the left combat lane with 1 soldier and skip all +1/+2 tracks
+    sim.setTargetX(-1.85);
+    advanceSeconds(sim, 14);
+
+    const state = sim.getState();
+    expect(state.phase).toBe('gameover');
+    expect(state.squadCount).toBe(0);
+    expect(state.squadWipedGray).toBe(true);
+  });
+
+  it('blocks forward movement at an unbroken gate until bullets shatter it without killing squad', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+    sim.setTargetX(TRACK_X.yellow); // Gate 15 is at z = -24
+
+    advanceSeconds(sim, 2.3);
+    const midState = sim.getState();
+    expect(midState.phase).toBe('playing');
+    expect(midState.squadCount).toBe(1);
+    const yellowGate = midState.gates.find((g) => g.id === 's1_gate_yellow_1');
+    // Either still breaking right at z >= -24+0.72 or just broken cleanly without casualty
+    expect(yellowGate?.broken === true || midState.squadZ >= -24 + 0.7).toBe(true);
+  });
+});
