@@ -582,13 +582,13 @@ export class BridgeRenderer3D {
 
     for (let i = 0; i < 28; i++) {
       const canvas = document.createElement('canvas');
-      canvas.width = 256;
+      canvas.width = 420;
       canvas.height = 96;
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
       const sprite = new THREE.Sprite(mat);
-      sprite.scale.set(2.4, 0.9, 1);
+      sprite.scale.set(3.8, 0.9, 1);
       sprite.visible = false;
       this.dynamicRoot.add(sprite);
       this.popupPool.push({ sprite, canvas, tex, lastText: '' });
@@ -1563,14 +1563,14 @@ export class BridgeRenderer3D {
         const ctx = item.canvas.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
-          ctx.font = '900 50px system-ui, -apple-system, sans-serif';
+          ctx.font = '900 44px system-ui, -apple-system, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.lineWidth = 8;
           ctx.strokeStyle = '#090e1a';
-          ctx.strokeText(pop.text, item.canvas.width / 2, item.canvas.height / 2);
+          ctx.strokeText(pop.text, item.canvas.width / 2, item.canvas.height / 2, item.canvas.width - 24);
           ctx.fillStyle = pop.color;
-          ctx.fillText(pop.text, item.canvas.width / 2, item.canvas.height / 2);
+          ctx.fillText(pop.text, item.canvas.width / 2, item.canvas.height / 2, item.canvas.width - 24);
           item.tex.needsUpdate = true;
         }
       }
