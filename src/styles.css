@@ -369,6 +369,44 @@ body,
   border: 1px solid rgba(255, 255, 255, 0.18);
 }
 
+.hud-stage-selector {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(123, 218, 255, 0.25);
+}
+
+.hud-stage-selector.hidden {
+  display: none;
+}
+
+.hud-stage-nav-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(123, 218, 255, 0.3);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  font-size: 16px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.hud-stage-nav-btn:hover {
+  background: rgba(62, 230, 255, 0.2);
+}
+
+.hud-stage-track-label {
+  font-size: clamp(12px, 2.5vw, 14px);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--accent-cyan);
+}
+
 .hud-upgrade-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

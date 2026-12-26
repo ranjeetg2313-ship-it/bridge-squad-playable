@@ -77,6 +77,9 @@ export class SynthAudio {
         case 'boss_slam':
           this.playSlam();
           break;
+        case 'hazard_hit':
+          this.playBreak(120, 0.18);
+          break;
         case 'victory':
           this.playVictory();
           break;

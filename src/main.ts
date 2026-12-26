@@ -18,7 +18,9 @@ declare global {
     __BRIDGE_SQUAD_DEBUG__?: () => {
       phase: string;
       stage: number;
-      biome: string;
+      environment: string;
+      pathLayout: string;
+      forwardSpeed: number;
       score: number;
       coins: number;
       fever: number;
@@ -53,6 +55,7 @@ async function bootstrap(): Promise<void> {
   const sim = new GameSimulation(1, 0, getMetaModifiers(saveData));
   const renderer = new BridgeRenderer3D(viewportRoot);
 
+  let selectedStartStage = 1;
   let translations = getTranslations('en');
   let hostPaused = false;
   let rafId = 0;
@@ -101,7 +104,7 @@ async function bootstrap(): Promise<void> {
         creditedRunCoins = 0;
         creditedRunKills = 0;
         sim.setModifiers(getMetaModifiers(saveData));
-        sim.startRun(1, 0);
+        sim.startRun(selectedStartStage, 0);
       },
       onResume: () => {
         audio.unlock();
@@ -138,6 +141,10 @@ async function bootstrap(): Promise<void> {
         hud.setProfile(saveData, audio.isEnabled());
         void yt.saveData(saveData);
       },
+      onChangeStartStage: (delta: -1 | 1) => {
+        selectedStartStage = Math.max(1, Math.min(8, selectedStartStage + delta));
+        sim.selectPreviewStage(selectedStartStage);
+      },
       onToggleLocalSound: () => {
         const next = !audio.isEnabled();
         audio.setEnabled(next);
@@ -149,7 +156,6 @@ async function bootstrap(): Promise<void> {
     yt.isInPlayablesEnv()
   );
 
-  // Paint initial frame and signal YouTube Playables firstFrameReady immediately
   renderer.render(sim.getState());
   hud.update(sim.getState());
   yt.notifyFirstFrameReady();
@@ -243,7 +249,7 @@ async function bootstrap(): Promise<void> {
       creditedRunCoins = 0;
       creditedRunKills = 0;
       sim.setModifiers(getMetaModifiers(saveData));
-      sim.startRun(1, 0);
+      sim.startRun(selectedStartStage, 0);
     }
   });
 
@@ -257,7 +263,9 @@ async function bootstrap(): Promise<void> {
     return {
       phase: s.phase,
       stage: s.stage,
-      biome: s.biome,
+      environment: s.environment,
+      pathLayout: s.pathLayout,
+      forwardSpeed: s.forwardSpeed,
       score: s.score,
       coins: saveData.coins + (s.phase === 'playing' || s.phase === 'paused' ? s.coinsEarned - creditedRunCoins : 0),
       fever: s.fever,
@@ -304,7 +312,7 @@ async function bootstrap(): Promise<void> {
       audio.handleSimulationEvents(events, state.weaponTier);
 
       for (const ev of events) {
-        if (ev.type === 'boss_slam' || ev.type === 'barrel_boom') {
+        if (ev.type === 'boss_slam' || ev.type === 'barrel_boom' || ev.type === 'hazard_hit') {
           triggerHaptic(45);
         } else if (ev.type === 'pedestal_break' || ev.type === 'overdrive_start') {
           triggerHaptic(22);

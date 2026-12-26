@@ -10,6 +10,7 @@ import type {
   SimulationEvent,
   SimulationState,
   SoldierFormationOffset,
+  TrackSegment,
   WeaponTier,
 } from './types';
 
@@ -32,14 +33,21 @@ const DEFAULT_MODIFIERS: MetaModifiers = {
   bountyMult: 1,
 };
 
-const BASE_FORWARD_SPEED = 10.6;
-const BOSS_SLOW_FORWARD_SPEED = 7.4;
 const MAX_ACTIVE_PROJECTILES = 195;
 const MAX_RENDERED_SOLDIERS = 48;
 const MAX_SQUAD_COUNT = 180;
 const BOSS_SLAM_WINDUP_DURATION = 0.65;
 const BOSS_SLAM_RADIUS = 2.85;
 const OVERDRIVE_DURATION = 5.5;
+
+function isInsideUpgradeTrack(x: number, z: number, segments: readonly TrackSegment[]): boolean {
+  for (const seg of segments) {
+    if (z <= seg.zStart && z >= seg.zEnd && Math.abs(x - seg.x) <= 0.72) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export class GameSimulation {
   private state: SimulationState;
@@ -62,15 +70,23 @@ export class GameSimulation {
     }
   }
 
+  public selectPreviewStage(stage: number): void {
+    if (this.state.phase !== 'title') return;
+    this.state = this.createInitialState(stage, 0, 'title');
+  }
+
   private createInitialState(stage: number, score: number, phase: GamePhase): SimulationState {
     const blueprint = buildStageBlueprint(stage);
     this.fireCooldown = 0;
     this.tankFireCooldown = 0;
     this.droneFireCooldown = 0;
+    const startX = blueprint.trackSegments[0]?.x ?? 1.65;
     return {
       phase,
       stage: blueprint.stageNumber,
-      biome: blueprint.biome,
+      environment: blueprint.environment,
+      pathLayout: blueprint.pathLayout,
+      forwardSpeed: blueprint.forwardSpeed,
       score: Math.max(0, Math.floor(score)),
       coinsEarned: 0,
       kills: 0,
@@ -81,8 +97,8 @@ export class GameSimulation {
       squadCount: Math.max(1, this.modifiers.startSquad),
       weaponTier: 'rifle',
       hasMiniTank: false,
-      squadX: 1.65,
-      targetX: 1.65,
+      squadX: startX,
+      targetX: startX,
       squadZ: 0,
       stageLength: blueprint.length,
       elapsed: 0,
@@ -90,6 +106,7 @@ export class GameSimulation {
       screenShake: 0,
       squadWipedGray: false,
       invulnTimer: 0,
+      trackSegments: blueprint.trackSegments,
       tiles: blueprint.tiles,
       gates: blueprint.gates,
       mathGates: blueprint.mathGates,
@@ -202,7 +219,6 @@ export class GameSimulation {
       this.state.overdriveTimer = Math.max(0, this.state.overdriveTimer - dt);
     }
 
-    // Smooth steering toward targetX
     const steerLerp = 1 - Math.exp(-15 * dt);
     this.state.squadX += (this.state.targetX - this.state.squadX) * steerLerp;
     this.state.squadX = Math.max(SQUAD_MIN_X, Math.min(SQUAD_MAX_X, this.state.squadX));
@@ -210,9 +226,9 @@ export class GameSimulation {
     const bossClose = this.state.enemies.some(
       (e) => !e.dead && e.kind === 'boss' && Math.abs(e.z - this.state.squadZ) < 22
     );
-    const forwardSpeed = bossClose ? BOSS_SLOW_FORWARD_SPEED : BASE_FORWARD_SPEED;
+    const speed = bossClose ? this.state.forwardSpeed * 0.72 : this.state.forwardSpeed;
     const prevSquadZ = this.state.squadZ;
-    this.state.squadZ -= forwardSpeed * dt;
+    this.state.squadZ -= speed * dt;
 
     this.fireSquadWeapons(dt);
     this.updateProjectiles(dt);
@@ -278,11 +294,12 @@ export class GameSimulation {
       const visualBarrels = Math.min(this.state.squadCount, 12);
       const damageMultiplier = (this.state.squadCount / visualBarrels) * this.modifiers.damageMult;
       const dmgPerShot = spec.damage * damageMultiplier * (this.state.overdriveTimer > 0 ? 1.25 : 1);
+      const halfSpread = Math.min(0.68, (visualBarrels - 1) * 0.14);
 
       for (let i = 0; i < visualBarrels; i++) {
         if (this.state.projectiles.length >= MAX_ACTIVE_PROJECTILES) break;
-        const spreadOffset = visualBarrels === 1 ? 0 : (i / (visualBarrels - 1) - 0.5) * 1.45;
-        const vx = spreadOffset * 1.2;
+        const spreadOffset = visualBarrels === 1 ? 0 : ((i / (visualBarrels - 1)) * 2 - 1) * halfSpread;
+        const vx = spreadOffset * 0.45;
         this.state.projectiles.push({
           id: `p_${this.nextId++}`,
           x: Math.max(-4.5, Math.min(4.9, this.state.squadX + spreadOffset)),
@@ -320,7 +337,6 @@ export class GameSimulation {
       }
     }
 
-    // Overdrive Tactical Drone fires homing plasma bolts
     if (this.state.overdriveTimer > 0) {
       this.droneFireCooldown -= dt;
       if (this.droneFireCooldown <= 0 && this.state.projectiles.length < MAX_ACTIVE_PROJECTILES) {
@@ -372,7 +388,6 @@ export class GameSimulation {
         continue;
       }
 
-      // 1. Track Gates
       for (const gate of this.state.gates) {
         if (gate.broken) continue;
         if (Math.abs(p.x - gate.x) <= gate.width * 0.55 && Math.abs(p.z - gate.z) <= 0.75) {
@@ -391,7 +406,6 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 2. Shoot-to-pump Math Multiplier Gates
       for (const mg of this.state.mathGates) {
         if (mg.consumed) continue;
         if (Math.abs(p.x - mg.x) <= mg.width * 0.5 && Math.abs(p.z - mg.z) <= 0.65) {
@@ -402,7 +416,6 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 3. Explosive Barrels
       for (const barrel of this.state.barrels) {
         if (barrel.exploded) continue;
         if (Math.hypot(p.x - barrel.x, p.z - barrel.z) <= barrel.radius + 0.32) {
@@ -417,7 +430,6 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 4. Pedestals
       for (const ped of this.state.pedestals) {
         if (ped.broken) continue;
         if (Math.hypot(p.x - ped.x, p.z - ped.z) <= ped.radius + 0.35) {
@@ -433,30 +445,32 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      // 5. Armored Safe obstacles
       for (const obs of this.state.obstacles) {
         if (obs.broken) continue;
         if (
           Math.abs(p.x - obs.x) <= obs.width * 0.52 &&
           Math.abs(p.z - obs.z) <= obs.depth * 0.55
         ) {
-          obs.hp = Math.max(0, obs.hp - p.damage);
-          obs.hitFlash = 0.12;
           p.alive = false;
-          if (obs.hp <= 0) {
-            obs.broken = true;
-            this.addScoreAndCoins(180, 22);
-            this.bumpComboAndFever(12);
-            this.state.screenShake = Math.max(this.state.screenShake, 0.35);
-            this.addPopup(obs.x, 2.6, obs.z, '+180', '#ffbe47');
-            this.events.push({ type: 'safe_break', x: obs.x, z: obs.z });
+          obs.hitFlash = 0.1;
+          if (obs.destructible) {
+            obs.hp = Math.max(0, obs.hp - p.damage);
+            if (obs.hp <= 0) {
+              obs.broken = true;
+              const pts = obs.kind === 'safe' ? 180 : 75;
+              const coins = obs.kind === 'safe' ? 22 : 8;
+              this.addScoreAndCoins(pts, coins);
+              this.bumpComboAndFever(obs.kind === 'safe' ? 12 : 6);
+              this.state.screenShake = Math.max(this.state.screenShake, 0.32);
+              this.addPopup(obs.x, 2.6, obs.z, `+${pts}`, '#ffbe47');
+              this.events.push({ type: 'safe_break', x: obs.x, z: obs.z });
+            }
           }
           break;
         }
       }
       if (!p.alive) continue;
 
-      // 6. Enemies (Grunts & Giant Mutant Bosses)
       for (const enemy of this.state.enemies) {
         if (enemy.dead) continue;
         if (Math.hypot(p.x - enemy.x, p.z - enemy.z) <= enemy.radius + 0.32) {
@@ -540,10 +554,10 @@ export class GameSimulation {
       enemy.deathTimer = 0.45;
       enemy.slamWindup = 0;
       this.state.kills += 1;
-      const pts = enemy.kind === 'boss' ? 500 : enemy.kind === 'brute' ? 60 : 15;
-      const coins = enemy.kind === 'boss' ? 35 : enemy.kind === 'brute' ? 5 : 1;
+      const pts = enemy.kind === 'boss' ? 500 : enemy.kind === 'brute' ? 85 : 15;
+      const coins = enemy.kind === 'boss' ? 35 : enemy.kind === 'brute' ? 7 : 1;
       this.addScoreAndCoins(pts, coins);
-      this.bumpComboAndFever(enemy.kind === 'boss' ? 25 : 4);
+      this.bumpComboAndFever(enemy.kind === 'boss' ? 25 : enemy.kind === 'brute' ? 10 : 4);
       if (enemy.kind === 'boss') {
         this.state.hitStopTimer = 0.045;
         this.state.screenShake = Math.max(this.state.screenShake, 0.55);
@@ -636,7 +650,6 @@ export class GameSimulation {
         Math.abs(this.state.squadZ - mg.z) <= 0.72
       ) {
         mg.consumed = true;
-        // Mark any sibling gate at the same z-row as consumed too so player takes one choice
         for (const sibling of this.state.mathGates) {
           if (Math.abs(sibling.z - mg.z) < 0.5) {
             sibling.consumed = true;
@@ -690,17 +703,39 @@ export class GameSimulation {
   private updateObstacles(dt: number): void {
     for (const obs of this.state.obstacles) {
       obs.hitFlash = Math.max(0, obs.hitFlash - dt);
+      obs.hitCooldown = Math.max(0, obs.hitCooldown - dt);
       if (obs.broken) continue;
+
+      if (obs.patrolSpeed > 0 && obs.patrolMaxX > obs.patrolMinX) {
+        obs.x += obs.patrolSpeed * obs.patrolDir * dt;
+        if (obs.x >= obs.patrolMaxX) {
+          obs.x = obs.patrolMaxX;
+          obs.patrolDir = -1;
+        } else if (obs.x <= obs.patrolMinX) {
+          obs.x = obs.patrolMinX;
+          obs.patrolDir = 1;
+        }
+      }
+
       if (
-        Math.abs(this.state.squadX - obs.x) <= obs.width * 0.52 + 0.4 &&
-        Math.abs(this.state.squadZ - obs.z) <= obs.depth * 0.55 + 0.45
+        Math.abs(this.state.squadX - obs.x) <= obs.width * 0.5 + 0.36 &&
+        Math.abs(this.state.squadZ - obs.z) <= obs.depth * 0.52 + 0.45
       ) {
-        const soldiersNeeded = Math.max(1, Math.ceil(obs.hp / 22));
-        this.applyCasualties(soldiersNeeded, obs.x, obs.z);
-        obs.hp = 0;
-        obs.broken = true;
-        this.state.screenShake = Math.max(this.state.screenShake, 0.4);
-        this.events.push({ type: 'safe_break', x: obs.x, z: obs.z });
+        if (!obs.destructible) {
+          if (obs.hitCooldown <= 0 && this.state.invulnTimer <= 0) {
+            obs.hitCooldown = 0.55;
+            this.state.screenShake = Math.max(this.state.screenShake, 0.35);
+            this.applyCasualties(Math.min(this.state.squadCount, 3), obs.x, obs.z);
+            this.events.push({ type: 'hazard_hit', x: obs.x, z: obs.z });
+          }
+        } else {
+          const soldiersNeeded = Math.max(1, Math.ceil(obs.hp / 24));
+          this.applyCasualties(soldiersNeeded, obs.x, obs.z);
+          obs.hp = 0;
+          obs.broken = true;
+          this.state.screenShake = Math.max(this.state.screenShake, 0.4);
+          this.events.push({ type: 'safe_break', x: obs.x, z: obs.z });
+        }
       }
     }
   }
@@ -717,7 +752,6 @@ export class GameSimulation {
         continue;
       }
 
-      // Boss telegraphed slam windup in progress
       if (enemy.kind === 'boss' && enemy.slamWindup > 0) {
         if (
           Math.abs(this.state.squadX - enemy.x) <= enemy.radius + 0.9 &&
@@ -729,7 +763,7 @@ export class GameSimulation {
         enemy.slamWindup -= dt;
         if (enemy.slamWindup <= 0) {
           enemy.slamWindup = 0;
-          enemy.slamCooldown = 1.15;
+          enemy.slamCooldown = Math.max(0.85, 1.2 - (this.state.stage - 1) * 0.08);
           const slamX = enemy.slamTargetX;
           const slamZ = enemy.z + 0.8;
 
@@ -767,15 +801,22 @@ export class GameSimulation {
       const dzToSquad = this.state.squadZ - enemy.z;
       if (dzToSquad > 0 && dzToSquad < 58) {
         enemy.z += enemy.speed * dt;
-        const inFinaleArena = enemy.z <= -170;
-        const trackRange = enemy.kind === 'boss' && inFinaleArena ? 9.5 : 3.2;
+        const canRoam = enemy.freeRoam || enemy.z <= -170;
+        const trackRange = enemy.kind === 'boss' && canRoam ? 9.5 : 3.2;
         if (Math.abs(this.state.squadX - enemy.x) < trackRange && dzToSquad < 24) {
-          const trackSpeed = enemy.kind === 'boss' ? (inFinaleArena ? 2.8 : 1.1) : 1.35;
-          const nextX =
-            enemy.x +
-            Math.sign(this.state.squadX - enemy.x) *
-              Math.min(Math.abs(this.state.squadX - enemy.x), trackSpeed * dt);
-          enemy.x = inFinaleArena ? Math.max(-4.2, Math.min(4.5, nextX)) : Math.max(-4.2, Math.min(0.55, nextX));
+          const trackSpeed = enemy.kind === 'boss' ? (canRoam ? 2.8 : 1.1) : 1.35;
+          const nextX = Math.max(
+            -4.2,
+            Math.min(
+              4.4,
+              enemy.x +
+                Math.sign(this.state.squadX - enemy.x) *
+                  Math.min(Math.abs(this.state.squadX - enemy.x), trackSpeed * dt)
+            )
+          );
+          if (canRoam || !isInsideUpgradeTrack(nextX, enemy.z, this.state.trackSegments)) {
+            enemy.x = nextX;
+          }
         }
       }
 
@@ -791,7 +832,6 @@ export class GameSimulation {
       if (overlapX && overlapZ) {
         if (enemy.kind === 'boss') {
           if (enemy.slamCooldown <= 0 && enemy.slamWindup <= 0) {
-            // Start visible red floor telegraph so players can react & dodge!
             enemy.slamWindup = BOSS_SLAM_WINDUP_DURATION;
             enemy.slamTargetX = this.state.squadX;
           }
@@ -799,7 +839,8 @@ export class GameSimulation {
           enemy.dead = true;
           enemy.deathTimer = 0.35;
           if (this.state.invulnTimer <= 0) {
-            this.applyCasualties(1, enemy.x, enemy.z);
+            const loss = enemy.kind === 'brute' ? Math.min(this.state.squadCount, 4) : 1;
+            this.applyCasualties(loss, enemy.x, enemy.z);
           }
         }
       }

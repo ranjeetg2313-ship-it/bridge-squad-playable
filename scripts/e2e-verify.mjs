@@ -397,6 +397,32 @@ async function run() {
     const afterUpgrade = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
     assert(afterUpgrade.squadCount === 2, `Expected start squad to upgrade to 2, got ${afterUpgrade.squadCount}`);
     assert(afterUpgrade.coins === 40, `Expected remaining coins to be 40, got ${afterUpgrade.coins}`);
+
+    // Verify Track / Stage Selector cycles all 4 distinct environments & layouts!
+    const nextTrackBtn = standalone.page.locator('button[data-stage-nav="next"]');
+    await nextTrackBtn.click();
+    const stage2Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(stage2Diag.stage === 2 && stage2Diag.environment === 'lava_canyon' && stage2Diag.pathLayout === 'left_tracks', 'Expected Stage 2 Lava Canyon / Left Tracks');
+
+    await nextTrackBtn.click();
+    const stage3Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(stage3Diag.stage === 3 && stage3Diag.environment === 'cyber_skyway' && stage3Diag.pathLayout === 'center_split', 'Expected Stage 3 Cyber Skyway / Center Split');
+    await standalone.page.screenshot({ path: path.join(screenshotDir, 'cyber-skyway-title.png') });
+
+    await nextTrackBtn.click();
+    const stage4Diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(stage4Diag.stage === 4 && stage4Diag.environment === 'arctic_glacier' && stage4Diag.pathLayout === 'zigzag_gauntlet', 'Expected Stage 4 Arctic Glacier / Zigzag');
+
+    // Launch Stage 2 Lava Canyon and verify live gameplay on mirrored left tracks!
+    await standalone.page.locator('button[data-stage-nav="prev"]').click();
+    await standalone.page.locator('button[data-stage-nav="prev"]').click();
+    await standalone.page.click('.hud-btn--primary');
+    await standalone.page.waitForFunction(() => {
+      const d = window.__BRIDGE_SQUAD_DEBUG__();
+      return d.phase === 'playing' && d.environment === 'lava_canyon' && d.squadZ < -26 && d.squadCount >= 4;
+    }, null, { polling: 100, timeout: 15000 });
+    await standalone.page.screenshot({ path: path.join(screenshotDir, 'lava-canyon-playing.png') });
+
     assert(standalone.consoleErrors.length === 0, 'Standalone console errors');
     assert(standalone.pageErrors.length === 0, 'Standalone page errors');
     await standalone.context.close();

@@ -4,12 +4,21 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 export type PedestalReward = 'ak47' | 'minigun' | 'minitank' | 'chest';
 export type EnemyKind = 'grunt' | 'brute' | 'boss';
 export type BulletStyle = 'gold' | 'cyan' | 'heavy' | 'shell' | 'drone';
-export type StageBiome = 'daylight' | 'sunset' | 'neon';
+export type StageEnvironment = 'ocean_bridge' | 'lava_canyon' | 'cyber_skyway' | 'arctic_glacier';
+export type PathLayout = 'right_tracks' | 'left_tracks' | 'center_split' | 'zigzag_gauntlet';
+export type ObstacleKind = 'safe' | 'barricade' | 'spikes';
 
 export interface MetaModifiers {
   startSquad: number;
   damageMult: number;
   bountyMult: number;
+}
+
+export interface TrackSegment {
+  track: TrackColor;
+  x: number;
+  zStart: number;
+  zEnd: number;
 }
 
 export interface TileEntity {
@@ -36,10 +45,6 @@ export interface GateEntity {
   hitFlash: number;
 }
 
-/**
- * Market-hit interactive choice/charge gate:
- * Starts red (negative) or blue (positive) and upgrades its math value when shot!
- */
 export interface MathGateEntity {
   id: string;
   x: number;
@@ -78,7 +83,7 @@ export interface PedestalEntity {
 
 export interface ObstacleEntity {
   id: string;
-  kind: 'safe';
+  kind: ObstacleKind;
   x: number;
   z: number;
   width: number;
@@ -87,6 +92,12 @@ export interface ObstacleEntity {
   maxHp: number;
   broken: boolean;
   hitFlash: number;
+  destructible: boolean;
+  patrolMinX: number;
+  patrolMaxX: number;
+  patrolSpeed: number;
+  patrolDir: 1 | -1;
+  hitCooldown: number;
 }
 
 export interface EnemyEntity {
@@ -105,6 +116,7 @@ export interface EnemyEntity {
   slamWindup: number;
   slamTargetX: number;
   slamCooldown: number;
+  freeRoam: boolean;
 }
 
 export interface ProjectileEntity {
@@ -150,8 +162,11 @@ export interface SoldierFormationOffset {
 
 export interface StageBlueprint {
   stageNumber: number;
-  biome: StageBiome;
+  environment: StageEnvironment;
+  pathLayout: PathLayout;
+  forwardSpeed: number;
   length: number;
+  trackSegments: TrackSegment[];
   tiles: TileEntity[];
   gates: GateEntity[];
   mathGates: MathGateEntity[];
@@ -170,6 +185,7 @@ export interface SimulationEvent {
     | 'barrel_boom'
     | 'pedestal_break'
     | 'safe_break'
+    | 'hazard_hit'
     | 'enemy_kill'
     | 'overdrive_start'
     | 'boss_slam'
@@ -185,7 +201,9 @@ export interface SimulationEvent {
 export interface SimulationState {
   phase: GamePhase;
   stage: number;
-  biome: StageBiome;
+  environment: StageEnvironment;
+  pathLayout: PathLayout;
+  forwardSpeed: number;
   score: number;
   coinsEarned: number;
   kills: number;
@@ -205,6 +223,7 @@ export interface SimulationState {
   screenShake: number;
   squadWipedGray: boolean;
   invulnTimer: number;
+  trackSegments: TrackSegment[];
   tiles: TileEntity[];
   gates: GateEntity[];
   mathGates: MathGateEntity[];

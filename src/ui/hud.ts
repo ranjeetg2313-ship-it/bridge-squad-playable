@@ -1,4 +1,4 @@
-import type { GamePhase, SimulationState, WeaponTier } from '../game/types';
+import type { GamePhase, SimulationState, StageEnvironment, WeaponTier } from '../game/types';
 import type { Translations } from '../i18n/translations';
 import {
   DEFAULT_SAVE_DATA,
@@ -16,6 +16,7 @@ export interface HudCallbacks {
   onPauseRequest: () => void;
   onToggleHaptics: () => void;
   onBuyUpgrade: (kind: MetaUpgradeKind) => void;
+  onChangeStartStage: (delta: -1 | 1) => void;
   onToggleLocalSound?: () => void;
 }
 
@@ -45,6 +46,8 @@ export class GameHUD {
   private modalBackdrop!: HTMLElement;
   private modalTitleEl!: HTMLElement;
   private modalSubtitleEl!: HTMLElement;
+  private stageSelectorEl!: HTMLElement;
+  private stageTrackLabelEl!: HTMLElement;
   private modalScoreLabelEl!: HTMLElement;
   private modalScoreValEl!: HTMLElement;
   private modalBestLabelEl!: HTMLElement;
@@ -97,13 +100,15 @@ export class GameHUD {
 
   public update(state: Readonly<SimulationState>): void {
     const effectiveBest = Math.max(this.saveProfile.bestScore, state.score);
-    const totalCoinsDisplay = this.saveProfile.coins + (state.phase === 'playing' || state.phase === 'paused' ? state.coinsEarned : 0);
+    const totalCoinsDisplay =
+      this.saveProfile.coins + (state.phase === 'playing' || state.phase === 'paused' ? state.coinsEarned : 0);
 
     this.stageValueEl.textContent = String(state.stage);
     this.scoreValueEl.textContent = String(state.score);
     this.squadValueEl.textContent = `x${state.squadCount}`;
     this.coinsValueEl.textContent = String(totalCoinsDisplay);
     this.weaponValueEl.textContent = this.formatWeapon(state);
+    this.stageTrackLabelEl.textContent = `${this.t.stage} ${state.stage} • ${this.formatEnvironment(state.environment)}`;
 
     const progressPct = Math.max(0, Math.min(100, (-state.squadZ / Math.max(1, state.stageLength)) * 100));
     this.progressFillEl.style.width = `${progressPct.toFixed(1)}%`;
@@ -224,6 +229,30 @@ export class GameHUD {
     this.modalSubtitleEl = document.createElement('p');
     this.modalSubtitleEl.className = 'hud-subtitle';
 
+    this.stageSelectorEl = document.createElement('div');
+    this.stageSelectorEl.className = 'hud-stage-selector';
+    const prevStageBtn = document.createElement('button');
+    prevStageBtn.type = 'button';
+    prevStageBtn.className = 'hud-stage-nav-btn';
+    prevStageBtn.dataset.stageNav = 'prev';
+    prevStageBtn.setAttribute('aria-label', 'Previous Track');
+    prevStageBtn.textContent = '<';
+    prevStageBtn.addEventListener('click', () => this.callbacks.onChangeStartStage(-1));
+
+    this.stageTrackLabelEl = document.createElement('span');
+    this.stageTrackLabelEl.className = 'hud-stage-track-label';
+    this.stageTrackLabelEl.textContent = `${this.t.stage} 1 • ${this.t.envOcean}`;
+
+    const nextStageBtn = document.createElement('button');
+    nextStageBtn.type = 'button';
+    nextStageBtn.className = 'hud-stage-nav-btn';
+    nextStageBtn.dataset.stageNav = 'next';
+    nextStageBtn.setAttribute('aria-label', 'Next Track');
+    nextStageBtn.textContent = '>';
+    nextStageBtn.addEventListener('click', () => this.callbacks.onChangeStartStage(1));
+
+    this.stageSelectorEl.append(prevStageBtn, this.stageTrackLabelEl, nextStageBtn);
+
     const scoreGrid = document.createElement('div');
     scoreGrid.className = 'hud-score-grid';
 
@@ -284,6 +313,7 @@ export class GameHUD {
     card.append(
       this.modalTitleEl,
       this.modalSubtitleEl,
+      this.stageSelectorEl,
       scoreGrid,
       this.upgradeGridEl,
       btnStack,
@@ -383,6 +413,16 @@ export class GameHUD {
     return state.hasMiniTank ? `${base} + ${this.t.weaponTank}` : base;
   }
 
+  private formatEnvironment(env: StageEnvironment): string {
+    const map: Record<StageEnvironment, string> = {
+      ocean_bridge: this.t.envOcean,
+      lava_canyon: this.t.envLava,
+      cyber_skyway: this.t.envCyber,
+      arctic_glacier: this.t.envArctic,
+    };
+    return map[env];
+  }
+
   private syncModal(state: Readonly<SimulationState>, effectiveBest: number): void {
     const phase = state.phase;
     this.modalBackdrop.classList.toggle('hidden', phase === 'playing');
@@ -393,6 +433,7 @@ export class GameHUD {
     this.modalScoreValEl.textContent = String(state.score);
     this.modalBestValEl.textContent = String(effectiveBest);
     this.secondaryBtn.style.display = 'none';
+    this.stageSelectorEl.classList.toggle('hidden', phase !== 'title');
     this.upgradeGridEl.style.display = phase === 'paused' ? 'none' : 'grid';
     this.refreshUpgradeButtons();
 

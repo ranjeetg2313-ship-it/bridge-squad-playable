@@ -167,7 +167,7 @@ describe('GameSimulation', () => {
   });
 
   it('telegraphs boss ground slam so steering away dodges damage cleanly', () => {
-    const sim = new GameSimulation(1, 0, { startSquad: 1, damageMult: 1, bountyMult: 1 });
+    const sim = new GameSimulation(1, 0, { startSquad: 1, damageMult: 0.55, bountyMult: 1 });
     sim.startRun(1, 0);
     // Farm Blue track past early hordes and AK-47 pedestal, then engage Boss #1 with rifles
     sim.setTargetX(TRACK_X.blue);
@@ -194,26 +194,73 @@ describe('GameSimulation', () => {
     expect(dodged).toBe(true);
   });
 
-  it('activates Overdrive x2 + Tactical Drone and cycles stage biomes across stages', () => {
+  it('activates Overdrive x2 + Tactical Drone and cycles environments, layouts, and difficulty per stage', () => {
     const sim = new GameSimulation(1, 0, { startSquad: 16, damageMult: 2, bountyMult: 1 });
-    expect(sim.getState().biome).toBe('daylight');
+    expect(sim.getState().environment).toBe('ocean_bridge');
+    expect(sim.getState().pathLayout).toBe('right_tracks');
+    const stage1Speed = sim.getState().forwardSpeed;
+    const stage1BossHp = sim.getState().enemies.find((e) => e.kind === 'boss')!.maxHp;
+
     sim.startRun(1, 0);
     sim.setTargetX(TRACK_X.blue);
     advanceSeconds(sim, 5.0);
     sim.setTargetX(-1.85);
     advanceSeconds(sim, 7.0);
 
-    // Confirm Overdrive fired during combat or drone projectiles spawned
     const evs = sim.drainEvents();
     const hadOverdrive =
       sim.getState().overdriveTimer > 0 || evs.some((e) => e.type === 'overdrive_start');
     expect(hadOverdrive).toBe(true);
 
+    // Stage 2: Lava Canyon with Left Tracks, Brutes, Barricades, and Moving Spikes
     sim.nextStage();
-    expect(sim.getState().stage).toBe(2);
-    expect(sim.getState().biome).toBe('sunset');
+    const s2 = sim.getState();
+    expect(s2.stage).toBe(2);
+    expect(s2.environment).toBe('lava_canyon');
+    expect(s2.pathLayout).toBe('left_tracks');
+    expect(s2.forwardSpeed).toBeGreaterThan(stage1Speed);
+    expect(s2.enemies.find((e) => e.kind === 'boss')!.maxHp).toBeGreaterThan(stage1BossHp);
+    expect(s2.enemies.some((e) => e.kind === 'brute')).toBe(true);
+    expect(s2.obstacles.some((o) => o.kind === 'barricade')).toBe(true);
+    expect(s2.obstacles.some((o) => o.kind === 'spikes')).toBe(true);
+
+    // Stage 3: Cyber Skyway with Center Split Tracks
     sim.nextStage();
-    expect(sim.getState().stage).toBe(3);
-    expect(sim.getState().biome).toBe('neon');
+    const s3 = sim.getState();
+    expect(s3.stage).toBe(3);
+    expect(s3.environment).toBe('cyber_skyway');
+    expect(s3.pathLayout).toBe('center_split');
+    expect(s3.forwardSpeed).toBeGreaterThan(s2.forwardSpeed);
+
+    // Stage 4: Arctic Glacier with Zigzag Gauntlet
+    sim.nextStage();
+    const s4 = sim.getState();
+    expect(s4.stage).toBe(4);
+    expect(s4.environment).toBe('arctic_glacier');
+    expect(s4.pathLayout).toBe('zigzag_gauntlet');
+  });
+
+  it('patrols indestructible spike crushers and damages squad on contact', () => {
+    const sim = new GameSimulation(2, 0, { startSquad: 12, damageMult: 1, bountyMult: 1 });
+    sim.startRun(2, 0);
+    const spike = sim.getState().obstacles.find((o) => o.kind === 'spikes')!;
+    const initialSpikeX = spike.x;
+
+    // Step 0.4s and confirm spike crusher actively patrols horizontally
+    advanceSeconds(sim, 0.4);
+    expect(spike.x).not.toBe(initialSpikeX);
+    expect(spike.destructible).toBe(false);
+    expect(spike.broken).toBe(false);
+
+    // Steer directly into the spike crusher path when near its z
+    while (sim.getState().squadZ > spike.z + 1.4 && sim.getState().phase === 'playing') {
+      sim.setTargetX(spike.x);
+      sim.step(1 / 60);
+    }
+    const countBeforeImpact = sim.getState().squadCount;
+    advanceSeconds(sim, 0.35);
+    const evs = sim.drainEvents();
+    expect(evs.some((e) => e.type === 'hazard_hit')).toBe(true);
+    expect(sim.getState().squadCount).toBeLessThan(countBeforeImpact);
   });
 });
