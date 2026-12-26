@@ -103,7 +103,7 @@ function createGruntCluster(
   cols: number,
   hp: number,
   speed: number,
-  freeRoam = false
+  freeRoam = true
 ): EnemyEntity[] {
   const enemies: EnemyEntity[] = [];
   for (let r = 0; r < rows; r++) {
@@ -126,6 +126,8 @@ function createGruntCluster(
         slamWindup: 0,
         slamTargetX: centerX,
         slamCooldown: 0,
+        attackCooldown: 1.4 + ((r * 3 + c) % 4) * 0.45,
+        lungeActive: false,
         freeRoam,
       });
     }
@@ -133,7 +135,7 @@ function createGruntCluster(
   return enemies;
 }
 
-function makeBrute(id: string, x: number, z: number, hp: number, speed: number, freeRoam = false): EnemyEntity {
+function makeBrute(id: string, x: number, z: number, hp: number, speed: number, freeRoam = true): EnemyEntity {
   return {
     id,
     kind: 'brute',
@@ -150,6 +152,8 @@ function makeBrute(id: string, x: number, z: number, hp: number, speed: number, 
     slamWindup: 0,
     slamTargetX: x,
     slamCooldown: 0,
+    attackCooldown: 1.15,
+    lungeActive: false,
     freeRoam,
   };
 }
@@ -162,7 +166,7 @@ function makeBoss(
   speed: number,
   radius: number,
   phase: number,
-  freeRoam = false
+  freeRoam = true
 ): EnemyEntity {
   return {
     id,
@@ -180,6 +184,8 @@ function makeBoss(
     slamWindup: 0,
     slamTargetX: x,
     slamCooldown: 0,
+    attackCooldown: 1.25,
+    lungeActive: false,
     freeRoam,
   };
 }
@@ -269,18 +275,16 @@ function createSpikeCrusher(
 }
 
 /**
- * Builds progressively harder stages across 4 distinct environments
- * (Ocean Bridge, Lava Canyon, Cyber Skyway, Arctic Glacier) and 4 distinct
- * lane topologies (right_tracks, left_tracks, center_split, zigzag_gauntlet),
- * adding moving spike hazards, concrete barricades, and armored brutes in higher levels.
+ * Builds gradually escalating stages across all 8 distinct environments
+ * and 4 bridge track topologies, increasing enemy HP, speed, and defenses slowly.
  */
 export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const stage = Math.max(1, Math.floor(stageNumber));
-  const scale = 1 + (stage - 1) * 0.42;
+  const scale = 1 + (stage - 1) * 0.18;
   const environment = ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
   const pathLayout = LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
-  const forwardSpeed = Math.min(13.8, 10.6 + (stage - 1) * 0.42);
-  const length = 240 + Math.min(stage - 1, 7) * 24;
+  const forwardSpeed = Number((10.4 + (stage - 1) * 0.24).toFixed(2));
+  const length = 236 + Math.min(stage - 1, 7) * 14;
 
   const t1 = getTrackXsForLayout(pathLayout, 1);
   const t2 = getTrackXsForLayout(pathLayout, 2);
@@ -298,9 +302,9 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     { track: 'cyan', x: t2.cyan, zStart: -102, zEnd: -170 },
   ];
 
-  const gateHpBlue = Math.round(2 * (1 + (stage - 1) * 0.5));
-  const gateHpYellow = Math.round(15 * scale);
-  const gateHpCyan = Math.round(40 * scale);
+  const gateHpBlue = 2 + Math.floor((stage - 1) * 0.5);
+  const gateHpYellow = Math.round(14 * scale);
+  const gateHpCyan = Math.round(36 * scale);
 
   const gates: GateEntity[] = [
     createGate(`s${stage}_gate_blue_1`, 'blue', t1.blue, -16, gateHpBlue),
@@ -391,90 +395,89 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     { id: `s${stage}_ped_tank`, x: c2 + 1.3, z: -158, radius: 1.1, reward: 'minitank', hp: tankHp, maxHp: tankHp, broken: false, hitFlash: 0 },
   ];
 
-  const safeHp = Math.round(360 * scale);
-  const barricadeHp = Math.round(85 * scale);
+  const safeHp = Math.round(280 * scale);
+  const barricadeHp = Math.round(58 * scale);
   const obstacles: ObstacleEntity[] = [
     createSafeObstacle(`s${stage}_safe_1`, c2, -184, safeHp),
   ];
 
-  // Progressive obstacle & enemy escalation across Stages 1..8+
+  // Slow, single-step obstacle & enemy escalation across Stages 1..8+
   if (stage >= 2) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_1`, c1 - 1.1, -55, 2.3, barricadeHp),
-      createSpikeCrusher(`s${stage}_spikes_1`, c1, -90, c1 - 1.8, c1 + 1.8, 2.4 + stage * 0.25),
-      createBarricade(`s${stage}_bar_2`, c2 + 1.0, -138, 2.4, Math.round(barricadeHp * 1.4))
+      createSpikeCrusher(`s${stage}_spikes_1`, c1, -90, c1 - 1.65, c1 + 1.65, 1.85 + stage * 0.14)
     );
   }
   if (stage >= 3) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -176, -3.5, 3.8, 3.2 + stage * 0.25),
-      createSafeObstacle(`s${stage}_safe_2`, -c2 * 0.5, -(length - 44), Math.round(safeHp * 0.75))
+      createBarricade(`s${stage}_bar_1`, c1 - 1.1, -55, 2.2, barricadeHp)
     );
   }
   if (stage >= 4) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 36), -3.6, 3.9, 3.8 + stage * 0.2)
+      createBarricade(`s${stage}_bar_2`, c2 + 1.0, -138, 2.3, Math.round(barricadeHp * 1.25))
     );
   }
   if (stage >= 5) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_3`, c1Alt, -72, 2.5, Math.round(barricadeHp * 1.6))
+      createSpikeCrusher(`s${stage}_spikes_2`, 0.2, -176, -3.2, 3.5, 2.4 + stage * 0.14)
     );
   }
   if (stage >= 6) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_4`, c2Alt, -132, -3.4, 3.7, 4.4 + stage * 0.18)
+      createSafeObstacle(`s${stage}_safe_2`, -c2 * 0.5, -(length - 44), Math.round(safeHp * 0.72))
     );
   }
   if (stage >= 7) {
     obstacles.push(
-      createBarricade(`s${stage}_bar_4`, 0.2, -(length - 56), 2.8, Math.round(barricadeHp * 1.85))
+      createBarricade(`s${stage}_bar_3`, c1Alt, -72, 2.4, Math.round(barricadeHp * 1.35)),
+      createSpikeCrusher(`s${stage}_spikes_3`, 0.2, -(length - 36), -3.4, 3.7, 2.9 + stage * 0.14)
     );
   }
   if (stage >= 8) {
     obstacles.push(
-      createSpikeCrusher(`s${stage}_spikes_5`, 0.0, -(length - 66), -3.7, 4.0, 5.2)
+      createBarricade(`s${stage}_bar_4`, 0.2, -(length - 56), 2.6, Math.round(barricadeHp * 1.5)),
+      createSpikeCrusher(`s${stage}_spikes_4`, c2Alt, -132, -3.3, 3.6, 3.5)
     );
   }
 
   const gruntHpEarly = Math.round(2 * scale);
-  const gruntHpMid = Math.round(6 * scale);
-  const gruntHpLate = Math.round(12 * scale);
-  const bruteHp = Math.round(48 * scale);
+  const gruntHpMid = Math.round(5 * scale);
+  const gruntHpLate = Math.round(10 * scale);
+  const bruteHp = Math.round(32 * scale);
 
-  const boss1Hp = Math.round(340 * scale);
-  const boss2Hp = Math.round(520 * scale);
-  const boss3Hp = Math.round(720 * scale);
+  const boss1Hp = Math.round(320 * scale);
+  const boss2Hp = Math.round(480 * scale);
+  const boss3Hp = Math.round(660 * scale);
 
   const enemies: EnemyEntity[] = [
-    ...createGruntCluster(`s${stage}_h1`, c1, -49, 2, 3, gruntHpEarly, 1.75 + stage * 0.12),
-    ...createGruntCluster(`s${stage}_h2`, c1Alt, -81, 3, 4, gruntHpMid, 2.0 + stage * 0.14),
-    makeBoss(`s${stage}_boss_1`, c1, -102, boss1Hp, 2.4 + stage * 0.12, 1.35, 0),
-    ...createGruntCluster(`s${stage}_h3`, c2Alt, -112, 3, 5, gruntHpMid, 2.1 + stage * 0.14),
-    ...createGruntCluster(`s${stage}_h4`, c2, -171, 4, 5, gruntHpLate, 2.2 + stage * 0.15, true),
-    makeBoss(`s${stage}_boss_2`, -1.6, -198, boss2Hp, 2.5 + stage * 0.14, 1.45, 1.4, true),
-    makeBoss(`s${stage}_boss_3`, 0.2, -(length - 16), boss3Hp, 2.35 + stage * 0.15, 1.55, 2.5, true),
-    ...createGruntCluster(`s${stage}_h5`, 0.2, -(length - 27), 3, 6, gruntHpLate, 2.2 + stage * 0.15, true),
+    ...createGruntCluster(`s${stage}_h1`, c1, -49, 2, 3, gruntHpEarly, 1.65 + stage * 0.08),
+    ...createGruntCluster(`s${stage}_h2`, c1Alt, -81, 3, 4, gruntHpMid, 1.8 + stage * 0.08),
+    makeBoss(`s${stage}_boss_1`, c1, -102, boss1Hp, 2.15 + stage * 0.08, 1.35, 0),
+    ...createGruntCluster(`s${stage}_h3`, c2Alt, -112, 3, 5, gruntHpMid, 1.9 + stage * 0.08),
+    ...createGruntCluster(`s${stage}_h4`, c2, -171, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
+    makeBoss(`s${stage}_boss_2`, -1.6, -198, boss2Hp, 2.25 + stage * 0.09, 1.45, 1.4, true),
+    makeBoss(`s${stage}_boss_3`, 0.2, -(length - 16), boss3Hp, 2.25 + stage * 0.1, 1.55, 2.5, true),
+    ...createGruntCluster(`s${stage}_h5`, 0.2, -(length - 27), 3, 6, gruntHpLate, 2.05 + stage * 0.09, true),
   ];
 
-  // Stage 2..8 progressively deploys Armored Brutes leading waves!
+  // Gradually introduce Armored Brutes stage by stage
   if (stage >= 2) {
-    enemies.push(
-      makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 2.2 + stage * 0.1),
-      makeBrute(`s${stage}_brute_2`, c2, -166, Math.round(bruteHp * 1.4), 2.35 + stage * 0.1, true)
-    );
+    enemies.push(makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 1.95 + stage * 0.07));
   }
   if (stage >= 3) {
-    enemies.push(
-      makeBrute(`s${stage}_brute_3`, -1.5, -(length - 30), Math.round(bruteHp * 1.6), 2.45, true),
-      makeBrute(`s${stage}_brute_4`, 1.8, -(length - 30), Math.round(bruteHp * 1.6), 2.45, true)
-    );
+    enemies.push(makeBrute(`s${stage}_brute_2`, c2, -166, Math.round(bruteHp * 1.25), 2.05 + stage * 0.07, true));
+  }
+  if (stage >= 5) {
+    enemies.push(makeBrute(`s${stage}_brute_3`, -1.5, -(length - 30), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
   }
   if (stage >= 6) {
-    enemies.push(
-      makeBrute(`s${stage}_brute_5`, c1, -46, Math.round(bruteHp * 1.8), 2.55),
-      makeBrute(`s${stage}_brute_6`, 0.2, -(length - 48), Math.round(bruteHp * 1.9), 2.6, true)
-    );
+    enemies.push(makeBrute(`s${stage}_brute_4`, 1.8, -(length - 30), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
+  }
+  if (stage >= 7) {
+    enemies.push(makeBrute(`s${stage}_brute_5`, c1, -56, Math.round(bruteHp * 1.4), 2.2, true));
+  }
+  if (stage >= 8) {
+    enemies.push(makeBrute(`s${stage}_brute_6`, 0.2, -(length - 48), Math.round(bruteHp * 1.5), 2.25, true));
   }
 
   return {

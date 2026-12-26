@@ -165,15 +165,59 @@ function createRoadTexture(env: StageEnvironment): THREE.CanvasTexture {
     }
 
     if (env === 'cyber_skyway' || env === 'void_citadel') {
-      ctx.fillStyle = env === 'void_citadel' ? 'rgba(218, 72, 255, 0.3)' : 'rgba(56, 232, 255, 0.25)';
+      ctx.fillStyle = env === 'void_citadel' ? 'rgba(218, 72, 255, 0.34)' : 'rgba(56, 232, 255, 0.32)';
       ctx.fillRect(10, 0, 6, size);
       ctx.fillRect(size - 16, 0, 6, size);
     }
+
+    // Road lane seams & forward chevron dashes for stronger 3D depth perception
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(size * 0.5 - 3, 18, 6, 44);
+    ctx.fillRect(size * 0.5 - 3, 146, 6, 44);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+    ctx.fillRect(0, 0, size, 3);
+    ctx.fillRect(0, 128, size, 3);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, 34);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const ENV_SKY_GRADIENTS: Record<
+  StageEnvironment,
+  { zenith: string; mid: string; horizon: string; celestial: number; ring: number | null; mote: number }
+> = {
+  ocean_bridge: { zenith: '#0e3666', mid: '#2167a8', horizon: '#7cc9f7', celestial: 0xfff0c2, ring: null, mote: 0xb8ecff },
+  desert_canyon: { zenith: '#5e2918', mid: '#bd6832', horizon: '#f7c177', celestial: 0xffe096, ring: null, mote: 0xffd28c },
+  toxic_swamp: { zenith: '#09170f', mid: '#173822', horizon: '#458a48', celestial: 0x9eff7a, ring: 0x4be358, mote: 0x7eff70 },
+  arctic_glacier: { zenith: '#1b4770', mid: '#4e8cb8', horizon: '#c9efff', celestial: 0xffffff, ring: 0x8be4ff, mote: 0xe6f8ff },
+  sunset_viaduct: { zenith: '#1e1038', mid: '#7d2f5e', horizon: '#ff9659', celestial: 0xffb347, ring: 0xff5992, mote: 0xffb570 },
+  lava_canyon: { zenith: '#1a0608', mid: '#4f1215', horizon: '#d94814', celestial: 0xff6b21, ring: 0xffa638, mote: 0xff8029 },
+  cyber_skyway: { zenith: '#04081c', mid: '#0d1e54', horizon: '#1d5da8', celestial: 0x45f5ff, ring: 0x7854ff, mote: 0x4df3ff },
+  void_citadel: { zenith: '#080214', mid: '#230945', horizon: '#681a9e', celestial: 0x1e0738, ring: 0xdf4dff, mote: 0xd966ff },
+};
+
+function createSkyDomeTexture(env: StageEnvironment): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const theme = ENV_SKY_GRADIENTS[env];
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0.0, theme.zenith);
+    grad.addColorStop(0.45, theme.mid);
+    grad.addColorStop(0.56, theme.horizon);
+    grad.addColorStop(0.75, theme.mid);
+    grad.addColorStop(1.0, theme.zenith);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 256);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -351,6 +395,7 @@ interface EnemyRig {
   rightArm: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
+  shadow: THREE.Mesh;
   hpSprite?: THREE.Sprite;
   hpCanvas?: HTMLCanvasElement;
   hpTexture?: THREE.CanvasTexture;
@@ -395,6 +440,15 @@ interface ParticleShard {
   vz: number;
   life: number;
   maxLife: number;
+}
+
+interface AmbientMote {
+  mesh: THREE.Mesh;
+  ox: number;
+  oy: number;
+  oz: number;
+  speed: number;
+  phase: number;
 }
 
 const TRACK_COLORS: Record<TrackColor, { tileHex: string; deckHex: number; gateHex: number }> = {
@@ -524,7 +578,14 @@ export class BridgeRenderer3D {
   private floorMat: THREE.MeshStandardMaterial;
   private floorTex: THREE.CanvasTexture;
   private roadTex: THREE.CanvasTexture;
+  private skyDomeMesh: THREE.Mesh;
+  private skyMat: THREE.MeshBasicMaterial;
+  private skyTex: THREE.CanvasTexture;
+  private celestialGroup: THREE.Group;
+  private celestialDisc: THREE.Mesh;
+  private celestialRing: THREE.Mesh;
   private squadAura: THREE.Mesh;
+  private squadShadow: THREE.Mesh;
   private miniTankRig: THREE.Group;
   private droneRig: THREE.Group;
   private bossTelegraphPool: THREE.Group[] = [];
@@ -534,6 +595,8 @@ export class BridgeRenderer3D {
   private popupPool: Array<{ sprite: THREE.Sprite; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; lastText: string }> = [];
   private shockwavePool: THREE.Group[] = [];
   private particlePool: ParticleShard[] = [];
+  private ambientPool: AmbientMote[] = [];
+  private ambientMoteMat = new THREE.MeshBasicMaterial({ color: 0xb8ecff, transparent: true, opacity: 0.72 });
 
   private tileMeshes = new Map<string, THREE.Mesh>();
   private gateVisuals = new Map<string, GateVisual>();
@@ -547,17 +610,27 @@ export class BridgeRenderer3D {
   private webglAvailable = false;
   private lastRenderTime = performance.now();
 
-  private readonly soldierHelmetMat = new THREE.MeshStandardMaterial({ color: 0x1d75ff, roughness: 0.35, metalness: 0.2 });
-  private readonly soldierShirtMat = new THREE.MeshStandardMaterial({ color: 0x2d85ff, roughness: 0.5 });
-  private readonly soldierVestMat = new THREE.MeshStandardMaterial({ color: 0x15284c, roughness: 0.55, metalness: 0.15 });
-  private readonly soldierBandolierMat = new THREE.MeshStandardMaterial({ color: 0xf0ba32, roughness: 0.4, metalness: 0.5 });
+  private readonly shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x050914,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  private readonly visorMat = new THREE.MeshStandardMaterial({ color: 0x0d192e, metalness: 0.8, roughness: 0.15 });
+  private readonly soldierHelmetMat = new THREE.MeshStandardMaterial({ color: 0x1d75ff, roughness: 0.32, metalness: 0.25 });
+  private readonly soldierShirtMat = new THREE.MeshStandardMaterial({ color: 0x2d85ff, roughness: 0.48 });
+  private readonly soldierVestMat = new THREE.MeshStandardMaterial({ color: 0x15284c, roughness: 0.52, metalness: 0.18 });
+  private readonly soldierBandolierMat = new THREE.MeshStandardMaterial({ color: 0xf0ba32, roughness: 0.38, metalness: 0.52 });
   private readonly soldierGrayMat = new THREE.MeshStandardMaterial({ color: 0x767d87, roughness: 0.85 });
   private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xf4c39e, roughness: 0.6 });
   private readonly mutantSkinMat = new THREE.MeshStandardMaterial({ color: 0xebae94, roughness: 0.68 });
   private readonly mutantScarMat = new THREE.MeshStandardMaterial({ color: 0xb01b22, roughness: 0.42 });
   private readonly mutantPantsMat = new THREE.MeshStandardMaterial({ color: 0xdf212c, roughness: 0.58 });
-  private readonly gruntShirtMat = new THREE.MeshStandardMaterial({ color: 0xdf2f38, roughness: 0.55 });
-  private readonly bruteArmorMat = new THREE.MeshStandardMaterial({ color: 0x8f1924, roughness: 0.45, metalness: 0.25 });
+  private readonly gruntShirtMat = new THREE.MeshStandardMaterial({ color: 0xd82834, roughness: 0.5 });
+  private readonly bruteArmorMat = new THREE.MeshStandardMaterial({ color: 0x851622, roughness: 0.38, metalness: 0.34 });
+  private readonly enemyArmorDarkMat = new THREE.MeshStandardMaterial({ color: 0x2b1724, roughness: 0.45, metalness: 0.45 });
+  private readonly enemyEyeMat = new THREE.MeshBasicMaterial({ color: 0xff5a2e });
+  private readonly enemyCoreMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
   private readonly darkPantsMat = new THREE.MeshStandardMaterial({ color: 0x1d2433, roughness: 0.72 });
   private readonly gunMetalMat = new THREE.MeshStandardMaterial({ color: 0x252e3f, metalness: 0.68, roughness: 0.3 });
   private readonly woodStockMat = new THREE.MeshStandardMaterial({ color: 0x8f5327, roughness: 0.6 });
@@ -566,6 +639,34 @@ export class BridgeRenderer3D {
   private readonly bulletCyanMat = new THREE.MeshBasicMaterial({ color: 0x4bf4ff });
   private readonly bulletShellMat = new THREE.MeshBasicMaterial({ color: 0x62ccff });
   private readonly bulletDroneMat = new THREE.MeshBasicMaterial({ color: 0x9bff78 });
+  private readonly bulletEnemyOrbMat = new THREE.MeshBasicMaterial({ color: 0xff3050 });
+  private readonly sharedMaterials = new Set<THREE.Material>([
+    this.shadowMat,
+    this.visorMat,
+    this.soldierHelmetMat,
+    this.soldierShirtMat,
+    this.soldierVestMat,
+    this.soldierBandolierMat,
+    this.soldierGrayMat,
+    this.skinMat,
+    this.mutantSkinMat,
+    this.mutantScarMat,
+    this.mutantPantsMat,
+    this.gruntShirtMat,
+    this.bruteArmorMat,
+    this.enemyArmorDarkMat,
+    this.enemyEyeMat,
+    this.enemyCoreMat,
+    this.darkPantsMat,
+    this.gunMetalMat,
+    this.woodStockMat,
+    this.muzzleFlashMat,
+    this.bulletGoldMat,
+    this.bulletCyanMat,
+    this.bulletShellMat,
+    this.bulletDroneMat,
+    this.bulletEnemyOrbMat,
+  ]);
 
   private readonly tileTextures: Record<string, THREE.CanvasTexture> = {};
 
@@ -624,6 +725,30 @@ export class BridgeRenderer3D {
 
     this.floorTex = createFloorPatternTexture('ocean_bridge');
     this.roadTex = createRoadTexture('ocean_bridge');
+    this.skyTex = createSkyDomeTexture('ocean_bridge');
+
+    this.skyMat = new THREE.MeshBasicMaterial({
+      map: this.skyTex,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    this.skyDomeMesh = new THREE.Mesh(new THREE.SphereGeometry(235, 24, 16), this.skyMat);
+    this.scene.add(this.skyDomeMesh);
+
+    this.celestialGroup = new THREE.Group();
+    this.celestialDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(15, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfff0c2, fog: false })
+    );
+    this.celestialRing = new THREE.Mesh(
+      new THREE.TorusGeometry(22, 1.4, 8, 36),
+      new THREE.MeshBasicMaterial({ color: 0x4df3ff, transparent: true, opacity: 0.78, fog: false })
+    );
+    this.celestialRing.rotation.x = Math.PI * 0.34;
+    this.celestialRing.visible = false;
+    this.celestialGroup.add(this.celestialDisc, this.celestialRing);
+    this.scene.add(this.celestialGroup);
 
     const floorGeo = new THREE.PlaneGeometry(360, 440);
     this.floorMat = new THREE.MeshStandardMaterial({
@@ -649,6 +774,11 @@ export class BridgeRenderer3D {
     this.squadAura.rotation.x = -Math.PI / 2;
     this.squadAura.position.y = 0.05;
     this.scene.add(this.squadAura);
+
+    this.squadShadow = new THREE.Mesh(new THREE.CircleGeometry(1.15, 24), this.shadowMat);
+    this.squadShadow.rotation.x = -Math.PI / 2;
+    this.squadShadow.position.y = 0.032;
+    this.scene.add(this.squadShadow);
 
     this.miniTankRig = this.createMiniTankModel();
     this.miniTankRig.visible = false;
@@ -712,6 +842,12 @@ export class BridgeRenderer3D {
     }
 
     this.updateCamera(state);
+    this.skyDomeMesh.position.copy(this.camera.position);
+    this.celestialGroup.position.set(this.camera.position.x * 0.65, 29, state.squadZ - 172);
+    if (this.celestialRing.visible) {
+      this.celestialRing.rotation.z = state.elapsed * 0.25;
+    }
+
     this.floorMesh.position.z = state.squadZ - 75;
     const scrollSpeed =
       state.environment === 'cyber_skyway' || state.environment === 'void_citadel' ? 0.3 : 0.14;
@@ -725,12 +861,13 @@ export class BridgeRenderer3D {
     this.updateBarrelsVisuals(state.barrels);
     this.updatePedestalsVisuals(state.pedestals, state.elapsed);
     this.updateObstaclesVisuals(state.obstacles, state.elapsed);
-    this.updateEnemiesVisuals(state.enemies, state.squadZ);
+    this.updateEnemiesVisuals(state.enemies, state.squadX, state.squadZ);
     this.updateBossTelegraphs(state.enemies);
     this.updateProjectilesVisuals(state);
     this.updatePopupsVisuals(state);
     this.updateShockwavesVisuals(state);
     this.updateParticles(frameDt);
+    this.updateAmbientMotes(state);
 
     if (this.renderer) {
       this.renderer.render(this.scene, this.camera);
@@ -759,6 +896,10 @@ export class BridgeRenderer3D {
     this.clearStageMeshes();
     this.floorTex.dispose();
     this.roadTex.dispose();
+    this.skyTex.dispose();
+    this.skyMat.dispose();
+    this.ambientMoteMat.dispose();
+    this.sharedMaterials.forEach((m) => m.dispose());
     this.renderer?.dispose();
     if (this.renderer && this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
@@ -855,6 +996,20 @@ export class BridgeRenderer3D {
       this.dynamicRoot.add(mesh);
       this.particlePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.42 });
     }
+
+    const moteGeo = new THREE.OctahedronGeometry(0.11, 0);
+    for (let i = 0; i < 40; i++) {
+      const mesh = new THREE.Mesh(moteGeo, this.ambientMoteMat);
+      this.dynamicRoot.add(mesh);
+      this.ambientPool.push({
+        mesh,
+        ox: ((i * 53) % 24) - 12,
+        oy: 1.2 + ((i * 19) % 8),
+        oz: -((i * 29) % 58),
+        speed: 0.9 + (i % 5) * 0.35,
+        phase: (i * 0.75) % (Math.PI * 2),
+      });
+    }
   }
 
   private clearStageMeshes(): void {
@@ -864,7 +1019,7 @@ export class BridgeRenderer3D {
         mesh.geometry?.dispose();
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
-          if (m && !(m instanceof THREE.MeshStandardMaterial && m === this.gunMetalMat)) {
+          if (m && !this.sharedMaterials.has(m)) {
             m.dispose();
           }
         }
@@ -890,13 +1045,28 @@ export class BridgeRenderer3D {
 
   private applyEnvironmentPalette(env: StageEnvironment): void {
     const pal = ENV_PALETTES[env];
+    const skyTheme = ENV_SKY_GRADIENTS[env];
     this.scene.background = new THREE.Color(pal.sky);
     this.scene.fog = new THREE.Fog(pal.fog, 85, 220);
 
     this.floorTex.dispose();
     this.roadTex.dispose();
+    this.skyTex.dispose();
     this.floorTex = createFloorPatternTexture(env);
     this.roadTex = createRoadTexture(env);
+    this.skyTex = createSkyDomeTexture(env);
+
+    this.skyMat.map = this.skyTex;
+    this.skyMat.needsUpdate = true;
+
+    (this.celestialDisc.material as THREE.MeshBasicMaterial).color.setHex(skyTheme.celestial);
+    if (skyTheme.ring !== null) {
+      this.celestialRing.visible = true;
+      (this.celestialRing.material as THREE.MeshBasicMaterial).color.setHex(skyTheme.ring);
+    } else {
+      this.celestialRing.visible = false;
+    }
+    this.ambientMoteMat.color.setHex(skyTheme.mote);
 
     this.floorMat.map = this.floorTex;
     this.floorMat.color.setHex(pal.floorColor);
@@ -932,18 +1102,29 @@ export class BridgeRenderer3D {
     roadPlane.position.set(bridgeCenterX, 0.014, -totalLen / 2 + 12);
     this.stageRoot.add(roadPlane);
 
-    // Dynamic layout track segments (right, left, center, or zigzag!)
+    // Dynamic layout track segments with crisp glowing neon trim rails
     for (const seg of state.trackSegments) {
       const segLen = Math.abs(seg.zStart - seg.zEnd);
+      const midZ = (seg.zStart + seg.zEnd) / 2;
       const tGeo = new THREE.PlaneGeometry(1.24, segLen);
       const tMat = new THREE.MeshStandardMaterial({
         color: TRACK_COLORS[seg.track].deckHex,
-        roughness: 0.52,
+        roughness: 0.45,
       });
       const strip = new THREE.Mesh(tGeo, tMat);
       strip.rotation.x = -Math.PI / 2;
-      strip.position.set(seg.x, 0.024, (seg.zStart + seg.zEnd) / 2);
-      this.stageRoot.add(strip);
+      strip.position.set(seg.x, 0.024, midZ);
+
+      const trimGeo = new THREE.PlaneGeometry(0.08, segLen);
+      const trimMat = new THREE.MeshBasicMaterial({ color: TRACK_COLORS[seg.track].gateHex });
+      const trimL = new THREE.Mesh(trimGeo, trimMat);
+      trimL.rotation.x = -Math.PI / 2;
+      trimL.position.set(seg.x - 0.63, 0.028, midZ);
+      const trimR = new THREE.Mesh(trimGeo, trimMat);
+      trimR.rotation.x = -Math.PI / 2;
+      trimR.position.set(seg.x + 0.63, 0.028, midZ);
+
+      this.stageRoot.add(strip, trimL, trimR);
     }
 
     // Batched support piers / pillars
@@ -1004,22 +1185,41 @@ export class BridgeRenderer3D {
     }
     this.stageRoot.add(postInst);
 
-    // Overhead bridge/skyway arches
+    // Overhead bridge/skyway arches with angled suspension cables
     const towerMat = new THREE.MeshStandardMaterial({
       color: pal.towerColor,
-      emissive: state.environment === 'cyber_skyway' ? 0x164a94 : 0x000000,
+      emissive:
+        state.environment === 'cyber_skyway'
+          ? 0x164a94
+          : state.environment === 'void_citadel'
+            ? 0x3b126e
+            : 0x000000,
       metalness: 0.5,
-      roughness: 0.42,
+      roughness: 0.4,
     });
-    const towerLegGeo = new THREE.BoxGeometry(0.65, 9.2, 0.75);
-    const towerBeamGeo = new THREE.BoxGeometry(bridgeWidth + 1.5, 0.7, 0.75);
+    const cableMat = new THREE.MeshBasicMaterial({ color: pal.railColor });
+    const towerLegGeo = new THREE.BoxGeometry(0.68, 9.4, 0.78);
+    const towerBeamGeo = new THREE.BoxGeometry(bridgeWidth + 1.6, 0.75, 0.78);
+    const cableGeo = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
     for (const tz of [-72, -154, -228]) {
       const legL = new THREE.Mesh(towerLegGeo, towerMat);
-      legL.position.set(BRIDGE_MIN_X - 0.4, 4.4, tz);
+      legL.position.set(BRIDGE_MIN_X - 0.4, 4.5, tz);
       const legR = new THREE.Mesh(towerLegGeo, towerMat);
-      legR.position.set(BRIDGE_MAX_X + 0.4, 4.4, tz);
+      legR.position.set(BRIDGE_MAX_X + 0.4, 4.5, tz);
       const beam = new THREE.Mesh(towerBeamGeo, towerMat);
-      beam.position.set(bridgeCenterX, 8.7, tz);
+      beam.position.set(bridgeCenterX, 8.9, tz);
+
+      // Forward/backward diagonal suspension stay cables
+      for (const cableZDir of [-1, 1]) {
+        const cabL = new THREE.Mesh(cableGeo, cableMat);
+        cabL.position.set(BRIDGE_MIN_X - 0.3, 4.6, tz + cableZDir * 5.2);
+        cabL.rotation.x = cableZDir * 0.85;
+        const cabR = new THREE.Mesh(cableGeo, cableMat);
+        cabR.position.set(BRIDGE_MAX_X + 0.3, 4.6, tz + cableZDir * 5.2);
+        cabR.rotation.x = cableZDir * 0.85;
+        this.stageRoot.add(cabL, cabR);
+      }
+
       this.stageRoot.add(legL, legR, beam);
     }
 
@@ -1066,111 +1266,195 @@ export class BridgeRenderer3D {
   }
 
   private buildEnvironmentScenery(env: StageEnvironment, stageLength: number, baseColor: number): void {
-    if (env === 'ocean_bridge') return;
-
     const count = 16;
     const dummy = new THREE.Object3D();
+
+    if (env === 'ocean_bridge') {
+      const rockGeo = new THREE.CylinderGeometry(1.4, 3.2, 6.2, 7);
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b5875, roughness: 0.85 });
+      const beaconGeo = new THREE.CylinderGeometry(0.42, 0.55, 2.2, 8);
+      const beaconMat = new THREE.MeshBasicMaterial({ color: 0x62e8ff });
+      const rocks = new THREE.InstancedMesh(rockGeo, rockMat, count);
+      const beacons = new THREE.InstancedMesh(beaconGeo, beaconMat, count);
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const x = side * (9.5 + (i % 3) * 3.2);
+        const z = -15 - i * (stageLength / count);
+        dummy.position.set(x, -1.2, z);
+        dummy.rotation.y = i * 0.6;
+        dummy.scale.set(1 + (i % 2) * 0.4, 0.65 + (i % 3) * 0.25, 1);
+        dummy.updateMatrix();
+        rocks.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, 2.2 + (i % 3) * 0.55, z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        beacons.setMatrixAt(i, dummy.matrix);
+      }
+      this.stageRoot.add(rocks, beacons);
+      return;
+    }
+
     if (env === 'desert_canyon') {
       const mesaGeo = new THREE.CylinderGeometry(2.2, 4.4, 9.5, 7);
       const mesaMat = new THREE.MeshStandardMaterial({ color: 0xa6582e, roughness: 0.9 });
+      const capGeo = new THREE.CylinderGeometry(2.6, 2.3, 1.4, 7);
+      const capMat = new THREE.MeshStandardMaterial({ color: 0xd47d44, roughness: 0.88 });
       const inst = new THREE.InstancedMesh(mesaGeo, mesaMat, count);
+      const caps = new THREE.InstancedMesh(capGeo, capMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (10 + (i % 3) * 3.5), 0.5, -14 - i * (stageLength / count));
-        dummy.scale.set(1 + (i % 2) * 0.4, 0.7 + (i % 3) * 0.3, 1);
+        const x = side * (10 + (i % 3) * 3.5);
+        const z = -14 - i * (stageLength / count);
+        const sy = 0.7 + (i % 3) * 0.3;
+        dummy.position.set(x, 0.5, z);
+        dummy.scale.set(1 + (i % 2) * 0.4, sy, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, 0.5 + 4.8 * sy, z);
+        dummy.scale.set(1 + (i % 2) * 0.4, 1, 1);
+        dummy.updateMatrix();
+        caps.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, caps);
     } else if (env === 'toxic_swamp') {
       const vatGeo = new THREE.CylinderGeometry(1.5, 1.8, 5.5, 8);
-      const vatMat = new THREE.MeshStandardMaterial({
-        color: 0x2c4732,
-        emissive: 0x164a19,
-        roughness: 0.65,
-      });
+      const vatMat = new THREE.MeshStandardMaterial({ color: 0x2c4732, emissive: 0x103314, roughness: 0.65 });
+      const domeGeo = new THREE.SphereGeometry(1.35, 10, 6);
+      const domeMat = new THREE.MeshBasicMaterial({ color: 0x5eff72 });
       const inst = new THREE.InstancedMesh(vatGeo, vatMat, count);
+      const domes = new THREE.InstancedMesh(domeGeo, domeMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (8.5 + (i % 3) * 2.8), -0.6, -14 - i * (stageLength / count));
-        dummy.scale.set(1, 0.8 + (i % 3) * 0.35, 1);
+        const x = side * (8.5 + (i % 3) * 2.8);
+        const z = -14 - i * (stageLength / count);
+        const sy = 0.8 + (i % 3) * 0.35;
+        dummy.position.set(x, -0.6, z);
+        dummy.scale.set(1, sy, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, -0.6 + 2.75 * sy, z);
+        dummy.scale.set(1, 0.55, 1);
+        dummy.updateMatrix();
+        domes.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, domes);
     } else if (env === 'sunset_viaduct') {
       const lampGeo = new THREE.CylinderGeometry(0.28, 0.38, 10, 6);
-      const lampMat = new THREE.MeshStandardMaterial({
-        color: 0x452d4f,
-        emissive: 0x5c2d12,
-        roughness: 0.5,
-      });
+      const lampMat = new THREE.MeshStandardMaterial({ color: 0x452d4f, roughness: 0.5 });
+      const bulbGeo = new THREE.SphereGeometry(0.65, 8, 6);
+      const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffb347 });
       const inst = new THREE.InstancedMesh(lampGeo, lampMat, count);
+      const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * 6.4, 3.0, -12 - i * (stageLength / count));
+        const x = side * 6.4;
+        const z = -12 - i * (stageLength / count);
+        dummy.position.set(x, 3.0, z);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x - side * 0.55, 8.1, z);
+        dummy.updateMatrix();
+        bulbs.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, bulbs);
     } else if (env === 'lava_canyon') {
       const spireGeo = new THREE.ConeGeometry(2.8, 12, 5);
       const spireMat = new THREE.MeshStandardMaterial({ color: 0x381c1a, roughness: 0.92 });
+      const coreGeo = new THREE.CylinderGeometry(1.1, 1.8, 3.0, 6);
+      const coreMat = new THREE.MeshBasicMaterial({ color: 0xff5e1a });
       const inst = new THREE.InstancedMesh(spireGeo, spireMat, count);
+      const cores = new THREE.InstancedMesh(coreGeo, coreMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (9.5 + (i % 3) * 3.5), 1.0, -15 - i * (stageLength / count));
+        const x = side * (9.5 + (i % 3) * 3.5);
+        const z = -15 - i * (stageLength / count);
+        dummy.position.set(x, 1.0, z);
         dummy.scale.set(1 + (i % 2) * 0.4, 0.8 + (i % 3) * 0.35, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, -2.0, z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        cores.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, cores);
     } else if (env === 'cyber_skyway') {
       const blockGeo = new THREE.BoxGeometry(3.2, 16, 3.2);
-      const blockMat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        emissive: 0x0f3b7d,
-        roughness: 0.35,
-      });
+      const blockMat = new THREE.MeshStandardMaterial({ color: baseColor, emissive: 0x0d2d61, roughness: 0.35 });
+      const crownGeo = new THREE.BoxGeometry(3.45, 0.65, 3.45);
+      const crownMat = new THREE.MeshBasicMaterial({ color: 0x36f2ff });
       const inst = new THREE.InstancedMesh(blockGeo, blockMat, count);
+      const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (10.5 + (i % 3) * 3), 2.5, -14 - i * (stageLength / count));
-        dummy.scale.set(1, 0.7 + (i % 4) * 0.3, 1);
+        const x = side * (10.5 + (i % 3) * 3);
+        const z = -14 - i * (stageLength / count);
+        const sy = 0.7 + (i % 4) * 0.3;
+        dummy.position.set(x, 2.5, z);
+        dummy.scale.set(1, sy, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, 2.5 + 7.8 * sy, z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        crowns.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, crowns);
     } else if (env === 'void_citadel') {
       const obeliskGeo = new THREE.ConeGeometry(2.4, 15, 4);
-      const obeliskMat = new THREE.MeshStandardMaterial({
-        color: 0x220c3b,
-        emissive: 0x521287,
-        roughness: 0.3,
-      });
+      const obeliskMat = new THREE.MeshStandardMaterial({ color: 0x220c3b, emissive: 0x4b1280, roughness: 0.3 });
+      const crystalGeo = new THREE.OctahedronGeometry(1.15, 0);
+      const crystalMat = new THREE.MeshBasicMaterial({ color: 0xe45cff });
       const inst = new THREE.InstancedMesh(obeliskGeo, obeliskMat, count);
+      const crystals = new THREE.InstancedMesh(crystalGeo, crystalMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (10.5 + (i % 3) * 3), 3.0, -14 - i * (stageLength / count));
-        dummy.scale.set(1, 0.8 + (i % 3) * 0.35, 1);
+        const x = side * (10.5 + (i % 3) * 3);
+        const z = -14 - i * (stageLength / count);
+        const sy = 0.8 + (i % 3) * 0.35;
+        dummy.position.set(x, 3.0, z);
+        dummy.scale.set(1, sy, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, 3.6 + 7.4 * sy, z);
+        dummy.rotation.y = i * 0.8;
+        dummy.scale.set(1, 1.3, 1);
+        dummy.updateMatrix();
+        crystals.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, crystals);
     } else if (env === 'arctic_glacier') {
       const bergGeo = new THREE.ConeGeometry(3.4, 10.5, 4);
-      const bergMat = new THREE.MeshStandardMaterial({ color: 0xbfe9ff, roughness: 0.32 });
+      const bergMat = new THREE.MeshStandardMaterial({ color: 0xbfe9ff, emissive: 0x164a70, roughness: 0.25 });
+      const shardGeo = new THREE.ConeGeometry(1.6, 13, 4);
+      const shardMat = new THREE.MeshBasicMaterial({ color: 0x85e8ff, transparent: true, opacity: 0.78 });
       const inst = new THREE.InstancedMesh(bergGeo, bergMat, count);
+      const shards = new THREE.InstancedMesh(shardGeo, shardMat, count);
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        dummy.position.set(side * (10 + (i % 3) * 3.5), 0.5, -16 - i * (stageLength / count));
+        const x = side * (10 + (i % 3) * 3.5);
+        const z = -16 - i * (stageLength / count);
+        dummy.position.set(x, 0.5, z);
         dummy.rotation.y = i * 0.7;
         dummy.scale.set(1 + (i % 2) * 0.5, 0.7 + (i % 3) * 0.35, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x + side * 1.4, 1.4, z + 1.8);
+        dummy.rotation.y = i * 1.1;
+        dummy.scale.set(1, 0.75, 1);
+        dummy.updateMatrix();
+        shards.setMatrixAt(i, dummy.matrix);
       }
-      this.stageRoot.add(inst);
+      this.stageRoot.add(inst, shards);
     }
   }
 
@@ -1179,6 +1463,9 @@ export class BridgeRenderer3D {
 
     const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.3, 2, 6), this.soldierShirtMat);
     torso.position.y = 0.68;
+
+    const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, 0.16), this.soldierVestMat);
+    backpack.position.set(0, 0.72, 0.21);
 
     const vest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.4, 0.3), this.soldierVestMat);
     vest.position.y = 0.69;
@@ -1189,8 +1476,17 @@ export class BridgeRenderer3D {
     bandolier.rotation.z = 0.42;
     bandolier.visible = false;
 
+    const padGeo = new THREE.BoxGeometry(0.14, 0.14, 0.18);
+    const padL = new THREE.Mesh(padGeo, this.soldierHelmetMat);
+    padL.position.set(-0.24, 0.82, 0);
+    const padR = new THREE.Mesh(padGeo, this.soldierHelmetMat);
+    padR.position.set(0.24, 0.82, 0);
+
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.165, 8, 6), this.skinMat);
     head.position.y = 1.07;
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.12), this.visorMat);
+    visor.position.set(0, 1.08, -0.12);
 
     const helmet = new THREE.Mesh(
       new THREE.SphereGeometry(0.195, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56),
@@ -1212,6 +1508,9 @@ export class BridgeRenderer3D {
     const rifleGroup = new THREE.Group();
     rifleGroup.position.set(0.19, 0.69, -0.34);
     const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.44), this.gunMetalMat);
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.08), this.gunMetalMat);
+    mag.position.set(0, -0.09, -0.06);
+    mag.rotation.x = 0.25;
     const stock = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.18), this.woodStockMat);
     stock.position.set(0, -0.02, 0.25);
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.03, 0.34, 6), this.gunMetalMat);
@@ -1228,7 +1527,7 @@ export class BridgeRenderer3D {
     muzzleFlash.position.set(0, 0.01, -0.58);
     muzzleFlash.visible = false;
 
-    rifleGroup.add(receiver, stock, barrel, minigunBarrels, muzzleFlash);
+    rifleGroup.add(receiver, mag, stock, barrel, minigunBarrels, muzzleFlash);
 
     const legGeo = new THREE.CapsuleGeometry(0.068, 0.26, 2, 5);
     const leftLeg = new THREE.Mesh(legGeo, this.darkPantsMat);
@@ -1236,7 +1535,23 @@ export class BridgeRenderer3D {
     const rightLeg = new THREE.Mesh(legGeo, this.darkPantsMat);
     rightLeg.position.set(0.1, 0.22, 0);
 
-    group.add(torso, vest, bandolier, head, helmet, helmetRim, leftArm, rightArm, rifleGroup, leftLeg, rightLeg);
+    group.add(
+      torso,
+      backpack,
+      vest,
+      bandolier,
+      padL,
+      padR,
+      head,
+      visor,
+      helmet,
+      helmetRim,
+      leftArm,
+      rightArm,
+      rifleGroup,
+      leftLeg,
+      rightLeg
+    );
     return {
       group,
       torso,
@@ -1512,6 +1827,10 @@ export class BridgeRenderer3D {
     const torsoMat = isBoss ? this.mutantSkinMat : isBrute ? this.bruteArmorMat : this.gruntShirtMat;
     const pantsMat = isBoss ? this.mutantPantsMat : this.darkPantsMat;
 
+    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42 * scale, 16), this.shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.03;
+
     const torso = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.24 * scale, 0.42 * scale, isBoss ? 3 : 2, isBoss ? 8 : 6),
       torsoMat
@@ -1527,17 +1846,27 @@ export class BridgeRenderer3D {
 
     const leftArm = new THREE.Group();
     leftArm.position.set(-0.37 * scale, 1.12 * scale, 0);
-    const lShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.14 * scale, 7, 6), torsoMat);
+    const lShoulder = new THREE.Mesh(
+      new THREE.SphereGeometry(0.145 * scale, 7, 6),
+      isBrute || isBoss ? this.enemyArmorDarkMat : torsoMat
+    );
     const lForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 6), torsoMat);
     lForearm.position.y = -0.26 * scale;
     leftArm.add(lShoulder, lForearm);
 
     const rightArm = new THREE.Group();
     rightArm.position.set(0.37 * scale, 1.12 * scale, 0);
-    const rShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.14 * scale, 7, 6), torsoMat);
+    const rShoulder = new THREE.Mesh(
+      new THREE.SphereGeometry(0.145 * scale, 7, 6),
+      isBrute || isBoss ? this.enemyArmorDarkMat : torsoMat
+    );
     const rForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 6), torsoMat);
     rForearm.position.y = -0.26 * scale;
-    rightArm.add(rShoulder, rForearm);
+    const blasterBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.12 * scale, 0.14 * scale, 0.56 * scale), this.gunMetalMat);
+    blasterBarrel.position.set(0, -0.44 * scale, 0.22 * scale);
+    const blasterCore = new THREE.Mesh(new THREE.SphereGeometry(0.065 * scale, 6, 5), this.enemyCoreMat);
+    blasterCore.position.set(0, -0.44 * scale, 0.5 * scale);
+    rightArm.add(rShoulder, rForearm, blasterBarrel, blasterCore);
 
     const legGeo = new THREE.CapsuleGeometry(0.105 * scale, 0.36 * scale, 2, 6);
     const leftLeg = new THREE.Mesh(legGeo, pantsMat);
@@ -1545,7 +1874,38 @@ export class BridgeRenderer3D {
     const rightLeg = new THREE.Mesh(legGeo, pantsMat);
     rightLeg.position.set(0.15 * scale, 0.28 * scale, 0);
 
-    group.add(torso, head, leftArm, rightArm, leftLeg, rightLeg);
+    group.add(shadow, torso, head, leftArm, rightArm, leftLeg, rightLeg);
+
+    if (!isBoss) {
+      const armorChest = new THREE.Mesh(
+        new THREE.BoxGeometry(0.46 * scale, 0.38 * scale, 0.36 * scale),
+        this.enemyArmorDarkMat
+      );
+      armorChest.position.y = 0.92 * scale;
+
+      const helm = new THREE.Mesh(
+        new THREE.SphereGeometry(0.23 * scale, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        this.enemyArmorDarkMat
+      );
+      helm.position.y = 1.44 * scale;
+
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24 * scale, 0.065 * scale, 0.08 * scale), this.enemyEyeMat);
+      visor.position.set(0, 1.41 * scale, 0.19 * scale);
+      group.add(armorChest, helm, visor);
+
+      if (isBrute) {
+        const hornGeo = new THREE.ConeGeometry(0.07 * scale, 0.26 * scale, 5);
+        const hornL = new THREE.Mesh(hornGeo, this.enemyCoreMat);
+        hornL.position.set(-0.14 * scale, 1.62 * scale, 0.04 * scale);
+        hornL.rotation.z = 0.35;
+        const hornR = new THREE.Mesh(hornGeo, this.enemyCoreMat);
+        hornR.position.set(0.14 * scale, 1.62 * scale, 0.04 * scale);
+        hornR.rotation.z = -0.35;
+        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.11 * scale, 0), this.enemyCoreMat);
+        core.position.set(0, 0.95 * scale, 0.2 * scale);
+        group.add(hornL, hornR, core);
+      }
+    }
 
     if (isBoss) {
       const waist = new THREE.Mesh(
@@ -1553,6 +1913,17 @@ export class BridgeRenderer3D {
         this.mutantPantsMat
       );
       waist.position.y = 0.56 * scale;
+
+      const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.14 * scale, 0), this.enemyCoreMat);
+      chestCore.position.set(0, 0.98 * scale, 0.2 * scale);
+
+      const hornGeo = new THREE.ConeGeometry(0.07 * scale, 0.28 * scale, 5);
+      const crownL = new THREE.Mesh(hornGeo, this.enemyArmorDarkMat);
+      crownL.position.set(-0.15 * scale, 1.62 * scale, 0.05 * scale);
+      crownL.rotation.z = 0.4;
+      const crownR = new THREE.Mesh(hornGeo, this.enemyArmorDarkMat);
+      crownR.position.set(0.15 * scale, 1.62 * scale, 0.05 * scale);
+      crownR.rotation.z = -0.4;
 
       const scarShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.13 * scale, 8, 8), this.mutantScarMat);
       scarShoulder.position.set(-0.37 * scale, 1.13 * scale, 0.08 * scale);
@@ -1562,12 +1933,12 @@ export class BridgeRenderer3D {
       scarBelly.position.set(0.1 * scale, 0.78 * scale, 0.2 * scale);
 
       const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffd04a });
-      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.035 * scale, 6, 6), eyeMat);
+      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.038 * scale, 6, 6), eyeMat);
       eyeL.position.set(-0.075 * scale, 1.44 * scale, 0.19 * scale);
-      const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.035 * scale, 6, 6), eyeMat);
+      const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.038 * scale, 6, 6), eyeMat);
       eyeR.position.set(0.075 * scale, 1.44 * scale, 0.19 * scale);
 
-      group.add(waist, scarShoulder, scarBelly, eyeL, eyeR);
+      group.add(waist, chestCore, crownL, crownR, scarShoulder, scarBelly, eyeL, eyeR);
 
       const hpCanvas = document.createElement('canvas');
       hpCanvas.width = 320;
@@ -1590,6 +1961,7 @@ export class BridgeRenderer3D {
         rightArm,
         leftLeg,
         rightLeg,
+        shadow,
         hpSprite,
         hpCanvas,
         hpTexture,
@@ -1606,6 +1978,7 @@ export class BridgeRenderer3D {
       rightArm,
       leftLeg,
       rightLeg,
+      shadow,
       lastHpInt: Math.ceil(enemy.hp),
     });
   }
@@ -1635,6 +2008,10 @@ export class BridgeRenderer3D {
     (this.squadAura.material as THREE.MeshBasicMaterial).color.setHex(
       state.overdriveTimer > 0 ? 0x4df3ff : 0xffd147
     );
+
+    this.squadShadow.visible = state.squadCount > 0;
+    this.squadShadow.position.set(state.squadX, 0.032, state.squadZ + 0.35);
+    this.squadShadow.scale.setScalar(Math.min(2.4, 0.75 + Math.sqrt(state.squadCount) * 0.26));
 
     this.miniTankRig.visible = state.hasMiniTank && !isWiped;
     if (this.miniTankRig.visible) {
@@ -1839,7 +2216,7 @@ export class BridgeRenderer3D {
     }
   }
 
-  private updateEnemiesVisuals(enemies: readonly EnemyEntity[], squadZ: number): void {
+  private updateEnemiesVisuals(enemies: readonly EnemyEntity[], squadX: number, squadZ: number): void {
     for (const enemy of enemies) {
       const rig = this.enemyRigs.get(enemy.id);
       if (!rig) continue;
@@ -1859,26 +2236,36 @@ export class BridgeRenderer3D {
         const s = Math.max(0.05, enemy.deathTimer / 0.45);
         rig.group.scale.setScalar(s);
         rig.group.rotation.x = -Math.PI * 0.45 * (1 - s);
+        rig.shadow.visible = false;
         continue;
       }
 
-      rig.group.scale.setScalar(1);
-      rig.group.rotation.x = 0;
+      rig.shadow.visible = true;
+      const hitPulse = enemy.hitFlash > 0 ? 1.08 : 1;
+      rig.group.scale.setScalar(hitPulse);
+      rig.group.rotation.x = enemy.lungeActive ? 0.18 : 0;
+
+      // Orient bots visibly toward the player's squad as they chase across the bridge
+      const dzToSquad = squadZ - enemy.z;
+      const aimAngle = dzToSquad > 0.4 ? Math.atan2(squadX - enemy.x, dzToSquad) : 0;
+      rig.group.rotation.y = Math.max(-0.7, Math.min(0.7, aimAngle));
 
       if (enemy.kind === 'boss' && enemy.slamWindup > 0) {
         rig.leftArm.rotation.x = -2.4;
         rig.rightArm.rotation.x = -2.4;
+      } else if (enemy.lungeActive) {
+        const stride = Math.sin(enemy.animPhase) * 0.72;
+        rig.leftLeg.rotation.x = stride;
+        rig.rightLeg.rotation.x = -stride;
+        rig.leftArm.rotation.x = -1.1 + stride * 0.45;
+        rig.rightArm.rotation.x = -1.35;
       } else {
         const stride = Math.sin(enemy.animPhase) * 0.55;
         rig.leftLeg.rotation.x = stride;
         rig.rightLeg.rotation.x = -stride;
         rig.leftArm.rotation.x = -stride * 0.85;
-        rig.rightArm.rotation.x = stride * 0.85;
+        rig.rightArm.rotation.x = -0.75 + stride * 0.25;
       }
-
-      const mat = rig.torso.material as THREE.MeshStandardMaterial;
-      mat.emissive.setHex(enemy.hitFlash > 0 ? 0xff9e7d : 0x000000);
-      mat.emissiveIntensity = enemy.hitFlash > 0 ? 0.45 : 0;
 
       if (rig.hpCanvas && rig.hpTexture) {
         const curInt = Math.max(0, Math.ceil(enemy.hp));
@@ -1919,7 +2306,11 @@ export class BridgeRenderer3D {
       }
       mesh.visible = true;
       mesh.position.set(p.x, p.y, p.z);
-      if (p.style === 'gold') {
+      if (p.style === 'enemy_orb') {
+        mesh.material = this.bulletEnemyOrbMat;
+        const pulse = 2.3 + Math.sin(state.elapsed * 22 + i) * 0.35;
+        mesh.scale.set(pulse, pulse, pulse * 0.85);
+      } else if (p.style === 'gold') {
         mesh.material = this.bulletGoldMat;
         mesh.scale.set(0.95, 0.95, 1.85);
       } else if (p.style === 'shell') {
@@ -2008,6 +2399,20 @@ export class BridgeRenderer3D {
     }
   }
 
+  private updateAmbientMotes(state: Readonly<SimulationState>): void {
+    const t = state.elapsed;
+    const isRising = state.environment === 'lava_canyon' || state.environment === 'toxic_swamp';
+    for (const m of this.ambientPool) {
+      const swayX = Math.sin(t * m.speed + m.phase) * 1.4;
+      const swayY = isRising
+        ? ((t * m.speed * 1.6 + m.phase * 2) % 7) - 1.5
+        : Math.cos(t * m.speed * 0.9 + m.phase) * 0.85;
+      m.mesh.position.set(m.ox + swayX, m.oy + swayY, state.squadZ + m.oz);
+      m.mesh.rotation.y = t * m.speed;
+      m.mesh.rotation.x = t * 0.8;
+    }
+  }
+
   private renderFallback25D(state: Readonly<SimulationState>): void {
     const canvas = this.fallbackCanvas;
     if (!canvas) return;
@@ -2063,6 +2468,17 @@ export class BridgeRenderer3D {
       if (!p) continue;
       ctx.fillStyle = enemy.kind === 'boss' ? '#ebae94' : '#df2f38';
       const r = (enemy.kind === 'boss' ? 28 : 11) * p.sc;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy - r, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const proj of state.projectiles) {
+      if (!proj.alive) continue;
+      const p = project(proj.x, proj.z);
+      if (!p) continue;
+      ctx.fillStyle = proj.hostile ? '#ff3050' : '#4bf4ff';
+      const r = (proj.hostile ? 8 : 5) * p.sc;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy - r, r, 0, Math.PI * 2);
       ctx.fill();

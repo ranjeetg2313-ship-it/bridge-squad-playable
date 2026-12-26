@@ -6,6 +6,7 @@ export class SynthAudio {
   private enabled = true;
   private paused = false;
   private lastShotSoundAt = 0;
+  private lastEnemyAttackAt = 0;
 
   public unlock(): void {
     if (!this.enabled || this.paused) return;
@@ -77,6 +78,9 @@ export class SynthAudio {
         case 'boss_slam':
           this.playSlam();
           break;
+        case 'enemy_attack':
+          this.playEnemyAttack();
+          break;
         case 'hazard_hit':
           this.playBreak(120, 0.18);
           break;
@@ -145,6 +149,28 @@ export class SynthAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  private playEnemyAttack(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    if (now - this.lastEnemyAttackAt < 0.18) return;
+    this.lastEnemyAttackAt = now;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(320, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
+
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
   }
 
   private playTileChime(bonus: number): void {

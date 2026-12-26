@@ -167,7 +167,7 @@ describe('GameSimulation', () => {
   });
 
   it('telegraphs boss ground slam so steering away dodges damage cleanly', () => {
-    const sim = new GameSimulation(1, 0, { startSquad: 1, damageMult: 0.55, bountyMult: 1 });
+    const sim = new GameSimulation(1, 0, { startSquad: 1, damageMult: 0.35, bountyMult: 1 });
     sim.startRun(1, 0);
     // Farm Blue track past early hordes and AK-47 pedestal, then engage Boss #1 with rifles
     sim.setTargetX(TRACK_X.blue);
@@ -281,6 +281,48 @@ describe('GameSimulation', () => {
       expect(st.squadZ).toBeLessThan(-26);
       expect(st.squadCount).toBeGreaterThanOrEqual(4);
       expect(st.gates[0]?.broken).toBe(true);
+    }
+  });
+
+  it('attracts all bots toward the squad across lanes and executes hostile attacks', () => {
+    const sim = new GameSimulation(2, 0, { startSquad: 12, damageMult: 0.35, bountyMult: 1 });
+    sim.startRun(2, 0);
+    // Stay far on the right side (opposite c1 = 2.1 -> stay at -4.0 on left_tracks cyber/yellow side!)
+    sim.setTargetX(-3.8);
+
+    const earlyBot = sim.getState().enemies.find((e) => e.id === 's2_h1_grunt_0_0')!;
+    const initialBotX = earlyBot.x;
+    let sawEnemyAttack = false;
+    let sawHostileOrb = false;
+    let sawLunge = false;
+
+    for (let i = 0; i < 420; i++) {
+      sim.step(1 / 60);
+      if (earlyBot.lungeActive) sawLunge = true;
+      if (sim.getState().projectiles.some((p) => p.hostile)) sawHostileOrb = true;
+      if (sim.drainEvents().some((e) => e.type === 'enemy_attack')) sawEnemyAttack = true;
+      if (sawLunge && sawHostileOrb && sawEnemyAttack) break;
+    }
+
+    // Enemy spawned at c1 = +2.1 must noticeably steer negative toward squadX = -3.8
+    expect(earlyBot.x).toBeLessThan(initialBotX - 0.8);
+    expect(sawLunge).toBe(true);
+    expect(sawHostileOrb).toBe(true);
+    expect(sawEnemyAttack).toBe(true);
+  });
+
+  it('increases stage difficulty smoothly without abrupt HP or speed spikes', () => {
+    let prevBossHp = 0;
+    let prevSpeed = 0;
+    for (let stage = 1; stage <= 8; stage++) {
+      const st = new GameSimulation(stage, 0).getState();
+      const bossHp = st.enemies.find((e) => e.kind === 'boss')!.maxHp;
+      if (prevBossHp > 0) {
+        expect(bossHp / prevBossHp).toBeLessThan(1.22);
+        expect(st.forwardSpeed - prevSpeed).toBeLessThanOrEqual(0.3);
+      }
+      prevBossHp = bossHp;
+      prevSpeed = st.forwardSpeed;
     }
   });
 });

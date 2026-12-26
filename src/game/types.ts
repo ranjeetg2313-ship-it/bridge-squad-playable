@@ -3,7 +3,7 @@ export type TrackColor = 'blue' | 'yellow' | 'cyan';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 export type PedestalReward = 'ak47' | 'minigun' | 'minitank' | 'chest';
 export type EnemyKind = 'grunt' | 'brute' | 'boss';
-export type BulletStyle = 'gold' | 'cyan' | 'heavy' | 'shell' | 'drone';
+export type BulletStyle = 'gold' | 'cyan' | 'heavy' | 'shell' | 'drone' | 'enemy_orb';
 export type StageEnvironment =
   | 'ocean_bridge'
   | 'desert_canyon'
@@ -124,6 +124,8 @@ export interface EnemyEntity {
   slamWindup: number;
   slamTargetX: number;
   slamCooldown: number;
+  attackCooldown: number;
+  lungeActive: boolean;
   freeRoam: boolean;
 }
 
@@ -137,6 +139,7 @@ export interface ProjectileEntity {
   damage: number;
   splashRadius: number;
   style: BulletStyle;
+  hostile?: boolean;
   alive: boolean;
   life: number;
 }
@@ -197,6 +200,7 @@ export interface SimulationEvent {
     | 'enemy_kill'
     | 'overdrive_start'
     | 'boss_slam'
+    | 'enemy_attack'
     | 'casualty'
     | 'victory'
     | 'gameover';

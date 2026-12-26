@@ -10,7 +10,6 @@ import type {
   SimulationEvent,
   SimulationState,
   SoldierFormationOffset,
-  TrackSegment,
   WeaponTier,
 } from './types';
 
@@ -34,20 +33,12 @@ const DEFAULT_MODIFIERS: MetaModifiers = {
 };
 
 const MAX_ACTIVE_PROJECTILES = 195;
+const MAX_HOSTILE_PROJECTILES = 14;
 const MAX_RENDERED_SOLDIERS = 48;
 const MAX_SQUAD_COUNT = 180;
 const BOSS_SLAM_WINDUP_DURATION = 0.65;
 const BOSS_SLAM_RADIUS = 2.85;
 const OVERDRIVE_DURATION = 5.5;
-
-function isInsideUpgradeTrack(x: number, z: number, segments: readonly TrackSegment[]): boolean {
-  for (const seg of segments) {
-    if (z <= seg.zStart && z >= seg.zEnd && Math.abs(x - seg.x) <= 0.72) {
-      return true;
-    }
-  }
-  return false;
-}
 
 /** Continuous 2D slab intersection preventing high-speed projectiles from tunneling at low FPS. */
 function segmentIntersectsBox(
@@ -445,6 +436,19 @@ export class GameSimulation {
         continue;
       }
 
+      if (p.hostile) {
+        const hitRadius = Math.min(1.05, 0.48 + Math.sqrt(Math.max(1, this.state.squadCount)) * 0.08);
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, this.state.squadX, this.state.squadZ, hitRadius)) {
+          p.alive = false;
+          if (this.state.squadCount > 0 && this.state.invulnTimer <= 0) {
+            this.applyCasualties(p.damage, this.state.squadX, this.state.squadZ);
+            this.state.invulnTimer = 0.14;
+            this.state.screenShake = Math.max(this.state.screenShake, 0.18);
+          }
+        }
+        continue;
+      }
+
       for (const gate of this.state.gates) {
         if (gate.broken) continue;
         if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, gate.x, gate.z, gate.width * 0.55, 0.75)) {
@@ -807,11 +811,16 @@ export class GameSimulation {
 
   private updateEnemies(dt: number): void {
     const squadReachX = Math.min(1.85, 0.72 + Math.sqrt(this.state.squadCount) * 0.16);
+    let activeHostileOrbs = 0;
+    for (const p of this.state.projectiles) {
+      if (p.alive && p.hostile) activeHostileOrbs++;
+    }
 
     for (const enemy of this.state.enemies) {
       enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
       enemy.slamCooldown = Math.max(0, enemy.slamCooldown - dt);
-      enemy.animPhase += dt * (enemy.kind === 'boss' ? 4.2 : 7.5);
+      enemy.attackCooldown = Math.max(0, enemy.attackCooldown - dt);
+      enemy.animPhase += dt * (enemy.kind === 'boss' ? 4.2 : enemy.lungeActive ? 10.5 : 7.5);
       if (enemy.dead) {
         enemy.deathTimer = Math.max(0, enemy.deathTimer - dt);
         continue;
@@ -828,7 +837,7 @@ export class GameSimulation {
         enemy.slamWindup -= dt;
         if (enemy.slamWindup <= 0) {
           enemy.slamWindup = 0;
-          enemy.slamCooldown = Math.max(0.85, 1.2 - (this.state.stage - 1) * 0.08);
+          enemy.slamCooldown = Math.max(0.95, 1.45 - (this.state.stage - 1) * 0.07);
           const slamX = enemy.slamTargetX;
           const slamZ = enemy.z + 0.8;
 
@@ -846,7 +855,7 @@ export class GameSimulation {
 
           const distFromSlam = Math.hypot(this.state.squadX - slamX, this.state.squadZ - slamZ);
           if (distFromSlam <= BOSS_SLAM_RADIUS + squadReachX * 0.45 && this.state.invulnTimer <= 0) {
-            const slamLosses = Math.max(6, Math.ceil(enemy.hp / 22));
+            const slamLosses = Math.max(5, Math.ceil(enemy.hp / 24));
             this.applyCasualties(slamLosses, enemy.x, enemy.z);
             this.state.invulnTimer = 0.7;
             if (this.state.squadCount > 0) {
@@ -864,24 +873,75 @@ export class GameSimulation {
       }
 
       const dzToSquad = this.state.squadZ - enemy.z;
-      if (dzToSquad > 0 && dzToSquad < 58) {
-        enemy.z += enemy.speed * dt;
-        const canRoam = enemy.freeRoam || enemy.z <= -170;
-        const trackRange = enemy.kind === 'boss' && canRoam ? 9.5 : 3.2;
-        if (Math.abs(this.state.squadX - enemy.x) < trackRange && dzToSquad < 24) {
-          const trackSpeed = enemy.kind === 'boss' ? (canRoam ? 2.8 : 1.1) : 1.35;
-          const nextX = Math.max(
-            -4.2,
-            Math.min(
-              4.4,
-              enemy.x +
-                Math.sign(this.state.squadX - enemy.x) *
-                  Math.min(Math.abs(this.state.squadX - enemy.x), trackSpeed * dt)
-            )
-          );
-          if (canRoam || !isInsideUpgradeTrack(nextX, enemy.z, this.state.trackSegments)) {
-            enemy.x = nextX;
-          }
+      const inAttractionRange = dzToSquad > -1.5 && dzToSquad < 34;
+      enemy.lungeActive = enemy.kind !== 'boss' && dzToSquad > 0.4 && dzToSquad < 14;
+
+      if (inAttractionRange) {
+        // Every bot actively charges forward & steers across ALL bridge lanes toward the player's squad
+        const speedBoost = enemy.lungeActive ? 1.28 : 1;
+        enemy.z += enemy.speed * speedBoost * dt;
+
+        const dxToSquad = this.state.squadX - enemy.x;
+        if (Math.abs(dxToSquad) > 0.04) {
+          const baseHoming =
+            enemy.kind === 'boss'
+              ? 1.9 + this.state.stage * 0.08
+              : enemy.kind === 'brute'
+                ? 2.25 + this.state.stage * 0.09
+                : (enemy.lungeActive ? 2.85 : 2.15) + this.state.stage * 0.08;
+          const stepX = Math.sign(dxToSquad) * Math.min(Math.abs(dxToSquad), baseHoming * dt);
+          enemy.x = Math.max(-4.2, Math.min(4.4, enemy.x + stepX));
+        }
+
+        // Bots also fire dodgeable plasma attacks once the squad advances past the opening gate zone
+        const combatEngaged = this.state.squadZ <= -28 && dzToSquad >= 5.5 && dzToSquad <= 23;
+        const canBotShoot =
+          enemy.kind === 'boss' ||
+          (enemy.kind === 'brute' && this.state.stage >= 2) ||
+          (enemy.kind === 'grunt' && this.state.stage >= 2 && dzToSquad <= 17);
+
+        if (
+          combatEngaged &&
+          canBotShoot &&
+          enemy.attackCooldown <= 0 &&
+          activeHostileOrbs < MAX_HOSTILE_PROJECTILES &&
+          this.state.projectiles.length < MAX_ACTIVE_PROJECTILES
+        ) {
+          const dx = this.state.squadX - enemy.x;
+          const dz = this.state.squadZ - enemy.z;
+          const dist = Math.max(1, Math.hypot(dx, dz));
+          const orbSpeed =
+            enemy.kind === 'boss'
+              ? 14.5 + this.state.stage * 0.45
+              : enemy.kind === 'brute'
+                ? 13.5 + this.state.stage * 0.4
+                : 12.2 + this.state.stage * 0.35;
+
+          this.state.projectiles.push({
+            id: `ep_${this.nextId++}`,
+            x: enemy.x,
+            y: enemy.kind === 'boss' ? 2.2 : 1.05,
+            z: enemy.z + enemy.radius + 0.35,
+            vx: (dx / dist) * orbSpeed * 0.72,
+            vz: Math.max(8, (dz / dist) * orbSpeed),
+            damage: enemy.kind === 'boss' ? 2 : 1,
+            splashRadius: 0,
+            style: 'enemy_orb',
+            hostile: true,
+            alive: true,
+            life: 1.65,
+          });
+          activeHostileOrbs++;
+
+          const baseCd =
+            enemy.kind === 'boss'
+              ? 2.45 - (this.state.stage - 1) * 0.14
+              : enemy.kind === 'brute'
+                ? 2.95 - (this.state.stage - 1) * 0.15
+                : 4.8 - (this.state.stage - 1) * 0.25;
+          enemy.attackCooldown = Math.max(1.25, baseCd);
+          enemy.hitFlash = Math.max(enemy.hitFlash, 0.08);
+          this.events.push({ type: 'enemy_attack', x: enemy.x, z: enemy.z });
         }
       }
 
@@ -904,8 +964,9 @@ export class GameSimulation {
           enemy.dead = true;
           enemy.deathTimer = 0.35;
           if (this.state.invulnTimer <= 0) {
-            const loss = enemy.kind === 'brute' ? Math.min(this.state.squadCount, 4) : 1;
+            const loss = enemy.kind === 'brute' ? Math.min(this.state.squadCount, 3) : 1;
             this.applyCasualties(loss, enemy.x, enemy.z);
+            this.events.push({ type: 'enemy_attack', x: enemy.x, z: enemy.z });
           }
         }
       }
