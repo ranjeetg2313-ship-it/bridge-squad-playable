@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SQUAD_MAX_X, SQUAD_MIN_X, TRACK_X } from '../src/game/levels';
+import { getStageTransitionEffect, SQUAD_MAX_X, SQUAD_MIN_X, TRACK_X } from '../src/game/levels';
 import { GameSimulation } from '../src/game/simulation';
 
 function advanceSeconds(sim: GameSimulation, seconds: number, stepSize = 1 / 60): void {
@@ -329,5 +329,20 @@ describe('GameSimulation', () => {
       prevBossHp = bossHp;
       prevSpeed = st.forwardSpeed;
     }
+  });
+
+  it('assigns 8 distinct transition effects across all 8 environments on stage progression', () => {
+    const seen = new Set<string>();
+    const sim = new GameSimulation(1, 0);
+    for (let s = 1; s <= 8; s++) {
+      const effect = getStageTransitionEffect(sim.getState().environment);
+      expect(effect.length).toBeGreaterThan(0);
+      seen.add(effect);
+      sim.nextStage();
+    }
+    expect(seen.size).toBe(8);
+    // Stage 9 loops back to ocean_bridge's distinct hydropulse effect cleanly
+    expect(sim.getState().stage).toBe(9);
+    expect(getStageTransitionEffect(sim.getState().environment)).toBe('hydropulse');
   });
 });

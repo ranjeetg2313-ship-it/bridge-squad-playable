@@ -398,40 +398,65 @@ async function run() {
     assert(afterUpgrade.squadCount === 2, `Expected start squad to upgrade to 2, got ${afterUpgrade.squadCount}`);
     assert(afterUpgrade.coins === 40, `Expected remaining coins to be 40, got ${afterUpgrade.coins}`);
 
-    // Verify Track / Stage Selector cycles all 8 distinct environments & layouts!
-    const expectedStages = [
-      { stage: 1, env: 'ocean_bridge', layout: 'right_tracks' },
-      { stage: 2, env: 'desert_canyon', layout: 'left_tracks' },
-      { stage: 3, env: 'toxic_swamp', layout: 'center_split' },
-      { stage: 4, env: 'arctic_glacier', layout: 'zigzag_gauntlet' },
-      { stage: 5, env: 'sunset_viaduct', layout: 'right_tracks' },
-      { stage: 6, env: 'lava_canyon', layout: 'left_tracks' },
-      { stage: 7, env: 'cyber_skyway', layout: 'center_split' },
-      { stage: 8, env: 'void_citadel', layout: 'zigzag_gauntlet' },
-    ];
-    const nextTrackBtn = standalone.page.locator('button[data-stage-nav="next"]');
-    for (let i = 1; i < expectedStages.length; i++) {
-      await nextTrackBtn.click();
-      const exp = expectedStages[i];
-      const diag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
-      assert(
-        diag.stage === exp.stage && diag.environment === exp.env && diag.pathLayout === exp.layout,
-        `Expected Stage ${exp.stage} (${exp.env} / ${exp.layout}), got ${diag.stage} (${diag.environment} / ${diag.pathLayout})`
-      );
-      if (exp.stage === 8) {
-        await standalone.page.screenshot({ path: path.join(screenshotDir, 'void-citadel-title.png') });
+    // Verify manual stage selector bar was cleanly removed from the title card
+    const stageSelectorCount = await standalone.page.locator('.hud-stage-selector, button[data-stage-nav]').count();
+    assert(stageSelectorCount === 0, `Expected stage selector UI to be removed, found ${stageSelectorCount}`);
+    await standalone.page.screenshot({ path: path.join(screenshotDir, 'stage1-title.png') });
+
+    // Play Stage 1 to Victory using closed-loop ArrowLeft/ArrowRight steering, then verify Stage 2 transition effect!
+    await standalone.page.click('.hud-btn--primary');
+    await standalone.page.waitForFunction(() => window.__BRIDGE_SQUAD_DEBUG__().phase === 'playing');
+
+    let victoryReached = false;
+    for (let step = 0; step < 320; step++) {
+      const d = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+      if (d.phase === 'victory') {
+        victoryReached = true;
+        break;
+      }
+      assert(d.phase === 'playing', `Unexpected phase ${d.phase} at z=${d.squadZ}`);
+      const desiredX =
+        d.squadZ > -56
+          ? 1.65
+          : d.squadZ > -115
+            ? -1.85
+            : d.squadZ > -172
+              ? 3.0
+              : d.squadZ > -225
+                ? -1.85
+                : d.squadZ > -268
+                  ? 1.65
+                  : 0.2;
+      const dx = desiredX - d.squadX;
+      if (Math.abs(dx) > 0.35) {
+        const key = dx < 0 ? 'ArrowLeft' : 'ArrowRight';
+        await standalone.page.keyboard.down(key);
+        await standalone.page.waitForTimeout(140);
+        await standalone.page.keyboard.up(key);
+      } else {
+        await standalone.page.waitForTimeout(140);
       }
     }
+    assert(victoryReached, 'Expected to clear Stage 1 and reach Victory modal');
 
-    // Step back to Stage 6 Lava Canyon and verify live gameplay on mirrored left tracks!
-    await standalone.page.locator('button[data-stage-nav="prev"]').click();
-    await standalone.page.locator('button[data-stage-nav="prev"]').click();
+    // Click NEXT STAGE -> trigger Stage 2 Sandstorm Transition Effect!
     await standalone.page.click('.hud-btn--primary');
     await standalone.page.waitForFunction(() => {
       const d = window.__BRIDGE_SQUAD_DEBUG__();
-      return d.phase === 'playing' && d.environment === 'lava_canyon' && d.squadZ < -26 && d.squadCount >= 4;
-    }, null, { polling: 100, timeout: 15000 });
-    await standalone.page.screenshot({ path: path.join(screenshotDir, 'lava-canyon-playing.png') });
+      return d.stage === 2 && d.environment === 'desert_canyon' && d.transitionActive === true;
+    }, null, { polling: 40, timeout: 5000 });
+
+    const txDiag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(txDiag.transitionEffect === 'sandstorm', `Expected sandstorm transition effect, got ${txDiag.transitionEffect}`);
+    await standalone.page.waitForTimeout(280);
+    await standalone.page.screenshot({ path: path.join(screenshotDir, 'stage2-transition.png') });
+
+    // Confirm transition settles cleanly into live Stage 2 Desert Canyon gameplay
+    await standalone.page.waitForFunction(() => {
+      const d = window.__BRIDGE_SQUAD_DEBUG__();
+      return d.phase === 'playing' && d.stage === 2 && d.transitionActive === false && d.squadZ < -8;
+    }, null, { polling: 100, timeout: 10000 });
+    await standalone.page.screenshot({ path: path.join(screenshotDir, 'desert-canyon-playing.png') });
 
     assert(standalone.consoleErrors.length === 0, 'Standalone console errors');
     assert(standalone.pageErrors.length === 0, 'Standalone page errors');

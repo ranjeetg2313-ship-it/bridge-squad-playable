@@ -1,4 +1,10 @@
-import type { GamePhase, SimulationState, StageEnvironment, WeaponTier } from '../game/types';
+import type {
+  GamePhase,
+  SimulationState,
+  StageEnvironment,
+  StageTransitionEffect,
+  WeaponTier,
+} from '../game/types';
 import type { Translations } from '../i18n/translations';
 import {
   DEFAULT_SAVE_DATA,
@@ -16,7 +22,6 @@ export interface HudCallbacks {
   onPauseRequest: () => void;
   onToggleHaptics: () => void;
   onBuyUpgrade: (kind: MetaUpgradeKind) => void;
-  onChangeStartStage: (delta: -1 | 1) => void;
   onToggleLocalSound?: () => void;
 }
 
@@ -46,12 +51,15 @@ export class GameHUD {
   private modalBackdrop!: HTMLElement;
   private modalTitleEl!: HTMLElement;
   private modalSubtitleEl!: HTMLElement;
-  private stageSelectorEl!: HTMLElement;
-  private stageTrackLabelEl!: HTMLElement;
   private modalScoreLabelEl!: HTMLElement;
   private modalScoreValEl!: HTMLElement;
   private modalBestLabelEl!: HTMLElement;
   private modalBestValEl!: HTMLElement;
+  private transitionEl!: HTMLElement;
+  private transitionStageEl!: HTMLElement;
+  private transitionWorldEl!: HTMLElement;
+  private transitionFxLabelEl!: HTMLElement;
+  private transitionTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private upgradeGridEl!: HTMLElement;
   private upgradeButtons!: Record<
     MetaUpgradeKind,
@@ -108,7 +116,6 @@ export class GameHUD {
     this.squadValueEl.textContent = `x${state.squadCount}`;
     this.coinsValueEl.textContent = String(totalCoinsDisplay);
     this.weaponValueEl.textContent = this.formatWeapon(state);
-    this.stageTrackLabelEl.textContent = `${this.t.stage} ${state.stage} • ${this.formatEnvironment(state.environment)}`;
 
     const progressPct = Math.max(0, Math.min(100, (-state.squadZ / Math.max(1, state.stageLength)) * 100));
     this.progressFillEl.style.width = `${progressPct.toFixed(1)}%`;
@@ -140,6 +147,50 @@ export class GameHUD {
     } else if (state.phase !== 'playing') {
       this.modalScoreValEl.textContent = String(state.score);
       this.modalBestValEl.textContent = String(effectiveBest);
+    }
+  }
+
+  public playStageTransition(
+    stage: number,
+    env: StageEnvironment,
+    effect: StageTransitionEffect,
+    durationMs = 1150
+  ): void {
+    if (this.transitionTimeoutId !== null) {
+      clearTimeout(this.transitionTimeoutId);
+      this.transitionTimeoutId = null;
+    }
+
+    const effectTagMap: Record<StageTransitionEffect, string> = {
+      hydropulse: 'TIDAL SURGE',
+      sandstorm: 'SANDSTORM SWEEP',
+      biowave: 'TOXIC BIO-WAVE',
+      frost: 'GLACIAL SHATTER',
+      sunset: 'SOLAR PRISM',
+      magma: 'MAGMA ERUPTION',
+      cyber: 'CYBER MATRIX WARP',
+      void: 'VOID SINGULARITY',
+    };
+
+    this.transitionStageEl.textContent = `${this.t.stage} ${stage}`;
+    this.transitionWorldEl.textContent = this.formatEnvironment(env);
+    this.transitionFxLabelEl.textContent = effectTagMap[effect];
+    this.transitionEl.dataset.effect = effect;
+    this.transitionEl.classList.remove('hidden', 'hud-stage-transition--active');
+    void this.transitionEl.offsetWidth;
+    this.transitionEl.classList.add('hud-stage-transition--active');
+
+    this.transitionTimeoutId = setTimeout(() => {
+      this.transitionEl.classList.remove('hud-stage-transition--active');
+      this.transitionEl.classList.add('hidden');
+      this.transitionTimeoutId = null;
+    }, durationMs);
+  }
+
+  public dispose(): void {
+    if (this.transitionTimeoutId !== null) {
+      clearTimeout(this.transitionTimeoutId);
+      this.transitionTimeoutId = null;
     }
   }
 
@@ -229,30 +280,6 @@ export class GameHUD {
     this.modalSubtitleEl = document.createElement('p');
     this.modalSubtitleEl.className = 'hud-subtitle';
 
-    this.stageSelectorEl = document.createElement('div');
-    this.stageSelectorEl.className = 'hud-stage-selector';
-    const prevStageBtn = document.createElement('button');
-    prevStageBtn.type = 'button';
-    prevStageBtn.className = 'hud-stage-nav-btn';
-    prevStageBtn.dataset.stageNav = 'prev';
-    prevStageBtn.setAttribute('aria-label', 'Previous Track');
-    prevStageBtn.textContent = '<';
-    prevStageBtn.addEventListener('click', () => this.callbacks.onChangeStartStage(-1));
-
-    this.stageTrackLabelEl = document.createElement('span');
-    this.stageTrackLabelEl.className = 'hud-stage-track-label';
-    this.stageTrackLabelEl.textContent = `${this.t.stage} 1 • ${this.t.envOcean}`;
-
-    const nextStageBtn = document.createElement('button');
-    nextStageBtn.type = 'button';
-    nextStageBtn.className = 'hud-stage-nav-btn';
-    nextStageBtn.dataset.stageNav = 'next';
-    nextStageBtn.setAttribute('aria-label', 'Next Track');
-    nextStageBtn.textContent = '>';
-    nextStageBtn.addEventListener('click', () => this.callbacks.onChangeStartStage(1));
-
-    this.stageSelectorEl.append(prevStageBtn, this.stageTrackLabelEl, nextStageBtn);
-
     const scoreGrid = document.createElement('div');
     scoreGrid.className = 'hud-score-grid';
 
@@ -313,7 +340,6 @@ export class GameHUD {
     card.append(
       this.modalTitleEl,
       this.modalSubtitleEl,
-      this.stageSelectorEl,
       scoreGrid,
       this.upgradeGridEl,
       btnStack,
@@ -321,7 +347,28 @@ export class GameHUD {
     );
     this.modalBackdrop.appendChild(card);
 
-    this.root.append(topWrap, this.dragHintEl, this.modalBackdrop);
+    this.transitionEl = document.createElement('div');
+    this.transitionEl.className = 'hud-stage-transition hidden';
+    this.transitionEl.setAttribute('aria-live', 'polite');
+
+    const txBg = document.createElement('div');
+    txBg.className = 'hud-tx-bg';
+    const txFx = document.createElement('div');
+    txFx.className = 'hud-tx-fx';
+    const txBanner = document.createElement('div');
+    txBanner.className = 'hud-tx-banner';
+
+    this.transitionStageEl = document.createElement('span');
+    this.transitionStageEl.className = 'hud-tx-stage';
+    this.transitionWorldEl = document.createElement('div');
+    this.transitionWorldEl.className = 'hud-tx-world';
+    this.transitionFxLabelEl = document.createElement('span');
+    this.transitionFxLabelEl.className = 'hud-tx-sub';
+
+    txBanner.append(this.transitionStageEl, this.transitionWorldEl, this.transitionFxLabelEl);
+    this.transitionEl.append(txBg, txFx, txBanner);
+
+    this.root.append(topWrap, this.dragHintEl, this.modalBackdrop, this.transitionEl);
     this.refreshUpgradeButtons();
     this.refreshToggleLabels();
   }
@@ -437,7 +484,6 @@ export class GameHUD {
     this.modalScoreValEl.textContent = String(state.score);
     this.modalBestValEl.textContent = String(effectiveBest);
     this.secondaryBtn.style.display = 'none';
-    this.stageSelectorEl.classList.toggle('hidden', phase !== 'title');
     this.upgradeGridEl.style.display = phase === 'paused' ? 'none' : 'grid';
     this.refreshUpgradeButtons();
 

@@ -1,7 +1,9 @@
 import './styles.css';
 import { SynthAudio } from './audio/synthAudio';
+import { getStageTransitionEffect } from './game/levels';
 import { BridgeRenderer3D } from './game/renderer3d';
 import { GameSimulation } from './game/simulation';
+import type { StageTransitionEffect } from './game/types';
 import { getTranslations } from './i18n/translations';
 import {
   DEFAULT_SAVE_DATA,
@@ -30,6 +32,8 @@ declare global {
       squadZ: number;
       weaponTier: string;
       hasMiniTank: boolean;
+      transitionActive: boolean;
+      transitionEffect: StageTransitionEffect | null;
       inPlayablesEnv: boolean;
       firstFrameSent: boolean;
       gameReadySent: boolean;
@@ -55,13 +59,14 @@ async function bootstrap(): Promise<void> {
   const sim = new GameSimulation(1, 0, getMetaModifiers(saveData));
   const renderer = new BridgeRenderer3D(viewportRoot);
 
-  let selectedStartStage = 1;
   let translations = getTranslations('en');
   let hostPaused = false;
   let rafId = 0;
   let lastFrameTime = performance.now();
   let creditedRunCoins = 0;
   let creditedRunKills = 0;
+  let stageTransitionTimer = 0;
+  let activeTransitionEffect: StageTransitionEffect | null = null;
 
   const persistProgress = async (submitScore: boolean): Promise<void> => {
     const state = sim.getState();
@@ -103,8 +108,10 @@ async function bootstrap(): Promise<void> {
         audio.unlock();
         creditedRunCoins = 0;
         creditedRunKills = 0;
+        stageTransitionTimer = 0;
+        activeTransitionEffect = null;
         sim.setModifiers(getMetaModifiers(saveData));
-        sim.startRun(selectedStartStage, 0);
+        sim.startRun(1, 0);
       },
       onResume: () => {
         audio.unlock();
@@ -116,6 +123,8 @@ async function bootstrap(): Promise<void> {
         audio.unlock();
         creditedRunCoins = 0;
         creditedRunKills = 0;
+        stageTransitionTimer = 0;
+        activeTransitionEffect = null;
         sim.setModifiers(getMetaModifiers(saveData));
         sim.restartStage();
       },
@@ -123,6 +132,14 @@ async function bootstrap(): Promise<void> {
         audio.unlock();
         sim.setModifiers(getMetaModifiers(saveData));
         sim.nextStage();
+        const nextState = sim.getState();
+        const effect = getStageTransitionEffect(nextState.environment);
+        stageTransitionTimer = 1.15;
+        activeTransitionEffect = effect;
+        hud.playStageTransition(nextState.stage, nextState.environment, effect, 1150);
+        renderer.triggerStageTransition(nextState.environment, nextState.squadX, nextState.squadZ);
+        audio.playStageTransition(nextState.stage);
+        triggerHaptic(35);
       },
       onPauseRequest: () => {
         sim.pause();
@@ -140,11 +157,6 @@ async function bootstrap(): Promise<void> {
         sim.setModifiers(getMetaModifiers(saveData));
         hud.setProfile(saveData, audio.isEnabled());
         void yt.saveData(saveData);
-      },
-      onChangeStartStage: (delta: -1 | 1) => {
-        selectedStartStage = Math.max(1, Math.min(8, selectedStartStage + delta));
-        sim.selectPreviewStage(selectedStartStage);
-        hud.update(sim.getState());
       },
       onToggleLocalSound: () => {
         const next = !audio.isEnabled();
@@ -249,8 +261,10 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       creditedRunCoins = 0;
       creditedRunKills = 0;
+      stageTransitionTimer = 0;
+      activeTransitionEffect = null;
       sim.setModifiers(getMetaModifiers(saveData));
-      sim.startRun(selectedStartStage, 0);
+      sim.startRun(1, 0);
     }
   });
 
@@ -276,6 +290,8 @@ async function bootstrap(): Promise<void> {
       squadZ: Number(s.squadZ.toFixed(2)),
       weaponTier: s.weaponTier,
       hasMiniTank: s.hasMiniTank,
+      transitionActive: stageTransitionTimer > 0,
+      transitionEffect: activeTransitionEffect,
       inPlayablesEnv: yt.isInPlayablesEnv(),
       firstFrameSent: yt.hasSentFirstFrame(),
       gameReadySent: yt.hasSentGameReady(),
@@ -295,37 +311,48 @@ async function bootstrap(): Promise<void> {
     lastFrameTime = now;
 
     if (!hostPaused && sim.getState().phase === 'playing') {
-      let keyDir = 0;
-      if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) keyDir -= 1;
-      if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) keyDir += 1;
-
-      simAccum += frameDt;
-      while (simAccum >= FIXED_STEP) {
-        if (keyDir !== 0) {
-          sim.shiftTargetX(keyDir * 9.5 * FIXED_STEP);
+      if (stageTransitionTimer > 0) {
+        stageTransitionTimer = Math.max(0, stageTransitionTimer - frameDt);
+        if (stageTransitionTimer === 0) {
+          activeTransitionEffect = null;
         }
-        sim.step(FIXED_STEP);
-        simAccum -= FIXED_STEP;
-      }
+        simAccum = 0;
+      } else {
+        let keyDir = 0;
+        if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) keyDir -= 1;
+        if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) keyDir += 1;
 
-      const events = sim.drainEvents();
-      const state = sim.getState();
-      audio.handleSimulationEvents(events, state.weaponTier);
-
-      for (const ev of events) {
-        if (ev.type === 'boss_slam' || ev.type === 'barrel_boom' || ev.type === 'hazard_hit') {
-          triggerHaptic(45);
-        } else if (ev.type === 'pedestal_break' || ev.type === 'overdrive_start') {
-          triggerHaptic(22);
-        } else if (ev.type === 'victory' || ev.type === 'gameover') {
-          void persistProgress(true);
-          lastPersistedScore = Math.max(lastPersistedScore, state.score);
+        simAccum += frameDt;
+        while (simAccum >= FIXED_STEP) {
+          if (keyDir !== 0) {
+            sim.shiftTargetX(keyDir * 9.5 * FIXED_STEP);
+          }
+          sim.step(FIXED_STEP);
+          simAccum -= FIXED_STEP;
         }
-      }
 
-      if (state.score > lastPersistedScore + 300) {
-        lastPersistedScore = state.score;
-        void persistProgress(false);
+        const events = sim.drainEvents();
+        const state = sim.getState();
+        audio.handleSimulationEvents(events, state.weaponTier);
+
+        for (const ev of events) {
+          if (ev.type === 'boss_slam' || ev.type === 'barrel_boom' || ev.type === 'hazard_hit') {
+            triggerHaptic(45);
+          } else if (ev.type === 'pedestal_break' || ev.type === 'overdrive_start') {
+            triggerHaptic(22);
+          } else if (ev.type === 'victory' || ev.type === 'gameover') {
+            if (ev.type === 'victory') {
+              renderer.spawnBurst(state.squadX, 2.2, state.squadZ, 0xffd54a, 24);
+            }
+            void persistProgress(true);
+            lastPersistedScore = Math.max(lastPersistedScore, state.score);
+          }
+        }
+
+        if (state.score > lastPersistedScore + 300) {
+          lastPersistedScore = state.score;
+          void persistProgress(false);
+        }
       }
     }
 
@@ -338,6 +365,7 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('pagehide', () => {
     cancelAnimationFrame(rafId);
     yt.disposeSubscriptions();
+    hud.dispose();
     audio.dispose();
     renderer.dispose();
   });

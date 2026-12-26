@@ -609,6 +609,10 @@ export class BridgeRenderer3D {
   private activeStageKey = '';
   private webglAvailable = false;
   private lastRenderTime = performance.now();
+  private transitionTimer = 0;
+  private transitionDuration = 1.15;
+  private transitionMidBurstDone = false;
+  private transitionColorHex = 0xffd54a;
 
   private readonly shadowMat = new THREE.MeshBasicMaterial({
     color: 0x050914,
@@ -841,6 +845,19 @@ export class BridgeRenderer3D {
       this.rebuildStageScene(state, stageKey);
     }
 
+    if (this.transitionTimer > 0) {
+      this.transitionTimer = Math.max(0, this.transitionTimer - frameDt);
+      const t = 1 - this.transitionTimer / this.transitionDuration;
+      if (!this.transitionMidBurstDone && t >= 0.42) {
+        this.transitionMidBurstDone = true;
+        this.spawnBurst(state.squadX, 1.8, state.squadZ - 3.5, this.transitionColorHex, 20);
+      }
+      if (this.transitionTimer === 0) {
+        this.camera.fov = this.metrics.fovDeg;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+
     this.updateCamera(state);
     this.skyDomeMesh.position.copy(this.camera.position);
     this.celestialGroup.position.set(this.camera.position.x * 0.65, 29, state.squadZ - 172);
@@ -872,6 +889,24 @@ export class BridgeRenderer3D {
     if (this.renderer) {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  public triggerStageTransition(env: StageEnvironment, squadX: number, squadZ: number): void {
+    const colorMap: Record<StageEnvironment, number> = {
+      ocean_bridge: 0x4de6ff,
+      desert_canyon: 0xffc857,
+      toxic_swamp: 0x5eff72,
+      arctic_glacier: 0xb8f3ff,
+      sunset_viaduct: 0xff8098,
+      lava_canyon: 0xff6224,
+      cyber_skyway: 0x38f0ff,
+      void_citadel: 0xdf4dff,
+    };
+    this.transitionDuration = 1.15;
+    this.transitionTimer = 1.15;
+    this.transitionMidBurstDone = false;
+    this.transitionColorHex = colorMap[env];
+    this.spawnBurst(squadX, 1.6, squadZ, this.transitionColorHex, 24);
   }
 
   public spawnBurst(x: number, y: number, z: number, colorHex: number, count = 8): void {
@@ -1988,9 +2023,23 @@ export class BridgeRenderer3D {
     const shakeX = state.screenShake > 0 ? Math.sin(state.elapsed * 65) * state.screenShake * 0.38 : 0;
     const shakeY = state.screenShake > 0 ? Math.cos(state.elapsed * 58) * state.screenShake * 0.28 : 0;
 
+    let txLift = 0;
+    let txBack = 0;
+    if (this.transitionTimer > 0) {
+      const t = 1 - this.transitionTimer / this.transitionDuration;
+      const warpPulse = Math.sin(t * Math.PI);
+      const targetFov = this.metrics.fovDeg + warpPulse * 18;
+      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+        this.camera.fov = targetFov;
+        this.camera.updateProjectionMatrix();
+      }
+      txLift = (1 - Math.min(1, t * 1.3)) * 3.4;
+      txBack = warpPulse * 2.5;
+    }
+
     const camX = state.squadX * 0.28 + 0.15 + shakeX;
-    const camY = this.metrics.cameraHeight + shakeY;
-    const camZ = state.squadZ + this.metrics.cameraDistance;
+    const camY = this.metrics.cameraHeight + shakeY + txLift;
+    const camZ = state.squadZ + this.metrics.cameraDistance + txBack;
 
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(state.squadX * 0.24 + 0.15, 0.35, state.squadZ + this.metrics.lookAheadZ);

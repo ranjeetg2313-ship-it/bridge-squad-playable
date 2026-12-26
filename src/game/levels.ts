@@ -8,6 +8,7 @@ import type {
   PedestalEntity,
   StageBlueprint,
   StageEnvironment,
+  StageTransitionEffect,
   TileEntity,
   TrackColor,
   TrackSegment,
@@ -35,6 +36,22 @@ const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
   'cyber_skyway',
   'void_citadel',
 ];
+
+const STAGE_TRANSITION_MAP: Record<StageEnvironment, StageTransitionEffect> = {
+  ocean_bridge: 'hydropulse',
+  desert_canyon: 'sandstorm',
+  toxic_swamp: 'biowave',
+  arctic_glacier: 'frost',
+  sunset_viaduct: 'sunset',
+  lava_canyon: 'magma',
+  cyber_skyway: 'cyber',
+  void_citadel: 'void',
+};
+
+/** Returns the distinct visual transition effect triggered when entering an environment. */
+export function getStageTransitionEffect(env: StageEnvironment): StageTransitionEffect {
+  return STAGE_TRANSITION_MAP[env];
+}
 
 const LAYOUT_ROTATION: readonly PathLayout[] = [
   'right_tracks',

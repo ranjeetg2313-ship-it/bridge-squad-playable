@@ -116,11 +116,6 @@ export class GameSimulation {
     }
   }
 
-  public selectPreviewStage(stage: number): void {
-    if (this.state.phase !== 'title') return;
-    this.state = this.createInitialState(stage, 0, 'title');
-  }
-
   private createInitialState(stage: number, score: number, phase: GamePhase): SimulationState {
     const blueprint = buildStageBlueprint(stage);
     this.fireCooldown = 0;

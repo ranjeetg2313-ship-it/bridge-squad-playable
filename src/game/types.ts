@@ -13,6 +13,15 @@ export type StageEnvironment =
   | 'lava_canyon'
   | 'cyber_skyway'
   | 'void_citadel';
+export type StageTransitionEffect =
+  | 'hydropulse'
+  | 'sandstorm'
+  | 'biowave'
+  | 'frost'
+  | 'sunset'
+  | 'magma'
+  | 'cyber'
+  | 'void';
 export type PathLayout = 'right_tracks' | 'left_tracks' | 'center_split' | 'zigzag_gauntlet';
 export type ObstacleKind = 'safe' | 'barricade' | 'spikes';
 

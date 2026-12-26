@@ -18,6 +18,30 @@ export class SynthAudio {
     }
   }
 
+  public playStageTransition(stage: number): void {
+    if (!this.enabled || this.paused) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const rootFreq = 320 + ((Math.max(1, stage) - 1) % 8) * 38;
+    const notes = [rootFreq, rootFreq * 1.25, rootFreq * 1.5, rootFreq * 2];
+    notes.forEach((freq, idx) => {
+      if (!ctx || !this.masterGain) return;
+      const t = now + idx * 0.08;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.16);
+      gain.gain.setValueAtTime(0.14, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    });
+  }
+
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     this.syncGain();
