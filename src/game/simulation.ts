@@ -183,9 +183,7 @@ export class GameSimulation {
   public nextStage(): void {
     const nextStageNum = this.state.stage + 1;
     const carryScore = this.state.score;
-    const carryCoins = this.state.coinsEarned;
     this.state = this.createInitialState(nextStageNum, carryScore, 'playing');
-    this.state.coinsEarned = carryCoins;
   }
 
   public pause(): void {

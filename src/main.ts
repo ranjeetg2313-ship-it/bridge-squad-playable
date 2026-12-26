@@ -66,6 +66,8 @@ async function bootstrap(): Promise<void> {
   let creditedRunCoins = 0;
   let creditedRunKills = 0;
   let stageTransitionTimer = 0;
+  let stageTransitionStartMs = 0;
+  const STAGE_TRANSITION_DURATION_S = 1.35;
   let activeTransitionEffect: StageTransitionEffect | null = null;
 
   const persistProgress = async (submitScore: boolean): Promise<void> => {
@@ -130,13 +132,21 @@ async function bootstrap(): Promise<void> {
       },
       onNextStage: () => {
         audio.unlock();
+        creditedRunCoins = 0;
+        creditedRunKills = 0;
         sim.setModifiers(getMetaModifiers(saveData));
         sim.nextStage();
         const nextState = sim.getState();
         const effect = getStageTransitionEffect(nextState.environment);
-        stageTransitionTimer = 1.15;
+        stageTransitionTimer = STAGE_TRANSITION_DURATION_S;
+        stageTransitionStartMs = performance.now();
         activeTransitionEffect = effect;
-        hud.playStageTransition(nextState.stage, nextState.environment, effect, 1150);
+        hud.playStageTransition(
+          nextState.stage,
+          nextState.environment,
+          effect,
+          STAGE_TRANSITION_DURATION_S * 1000
+        );
         renderer.triggerStageTransition(nextState.environment, nextState.squadX, nextState.squadZ);
         audio.playStageTransition(nextState.stage);
         triggerHaptic(35);
@@ -312,9 +322,11 @@ async function bootstrap(): Promise<void> {
 
     if (!hostPaused && sim.getState().phase === 'playing') {
       if (stageTransitionTimer > 0) {
-        stageTransitionTimer = Math.max(0, stageTransitionTimer - frameDt);
+        const elapsedTxS = (now - stageTransitionStartMs) / 1000;
+        stageTransitionTimer = Math.max(0, STAGE_TRANSITION_DURATION_S - elapsedTxS);
         if (stageTransitionTimer === 0) {
           activeTransitionEffect = null;
+          hud.clearStageTransition();
         }
         simAccum = 0;
       } else {

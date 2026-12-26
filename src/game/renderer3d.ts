@@ -610,7 +610,7 @@ export class BridgeRenderer3D {
   private webglAvailable = false;
   private lastRenderTime = performance.now();
   private transitionTimer = 0;
-  private transitionDuration = 1.15;
+  private transitionDuration = 1.35;
   private transitionMidBurstDone = false;
   private transitionColorHex = 0xffd54a;
 
@@ -902,8 +902,8 @@ export class BridgeRenderer3D {
       cyber_skyway: 0x38f0ff,
       void_citadel: 0xdf4dff,
     };
-    this.transitionDuration = 1.15;
-    this.transitionTimer = 1.15;
+    this.transitionDuration = 1.35;
+    this.transitionTimer = 1.35;
     this.transitionMidBurstDone = false;
     this.transitionColorHex = colorMap[env];
     this.spawnBurst(squadX, 1.6, squadZ, this.transitionColorHex, 24);

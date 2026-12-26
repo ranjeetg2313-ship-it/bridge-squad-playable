@@ -432,7 +432,7 @@ body,
 }
 
 .hud-stage-transition--active .hud-tx-banner {
-  animation: txBannerPop 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: txBannerPop 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* 1. Desert Canyon: Diagonal Sandstorm Sweep */
@@ -447,10 +447,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='sandstorm'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='sandstorm'] .hud-tx-fx {
-  animation: txDiagSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  animation: txDiagSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
 /* 2. Toxic Swamp: Expanding Bio-Wave Ripples */
@@ -465,10 +465,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='biowave'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='biowave'] .hud-tx-fx {
-  animation: txRadialExpand 1.15s ease-out forwards;
+  animation: txRadialExpand 1.35s ease-out forwards;
 }
 
 /* 3. Arctic Glacier: Crystalline Frost Shatter */
@@ -489,10 +489,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='frost'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='frost'] .hud-tx-fx {
-  animation: txFrostShatter 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: txFrostShatter 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* 4. Sunset Viaduct: Warm Prism Ribbon Wipe */
@@ -507,10 +507,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='sunset'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='sunset'] .hud-tx-fx {
-  animation: txVerticalWipe 1.15s ease-in-out forwards;
+  animation: txVerticalWipe 1.35s ease-in-out forwards;
 }
 
 /* 5. Lava Canyon: Magma Eruption Flash */
@@ -521,10 +521,10 @@ body,
   background: linear-gradient(0deg, rgba(255, 180, 48, 0.65), rgba(255, 40, 20, 0.2) 55%, transparent);
 }
 .hud-stage-transition--active[data-effect='magma'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='magma'] .hud-tx-fx {
-  animation: txMagmaRise 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: txMagmaRise 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* 6. Cyber Skyway: Neon Scanline Glitch Warp */
@@ -539,10 +539,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='cyber'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='cyber'] .hud-tx-fx {
-  animation: txCyberGlitch 1.15s steps(10, end) forwards;
+  animation: txCyberGlitch 1.35s steps(10, end) forwards;
 }
 
 /* 7. Void Citadel: Spinning Vortex Singularity */
@@ -560,10 +560,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='void'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='void'] .hud-tx-fx {
-  animation: txVoidSpin 1.15s cubic-bezier(0.3, 0.9, 0.3, 1) forwards;
+  animation: txVoidSpin 1.35s cubic-bezier(0.3, 0.9, 0.3, 1) forwards;
 }
 
 /* 8. Ocean Bridge Loop: Hydro Tidal Sweep */
@@ -578,10 +578,10 @@ body,
   );
 }
 .hud-stage-transition--active[data-effect='hydropulse'] .hud-tx-bg {
-  animation: txFadePulse 1.15s ease-out forwards;
+  animation: txFadePulse 1.35s ease-out forwards;
 }
 .hud-stage-transition--active[data-effect='hydropulse'] .hud-tx-fx {
-  animation: txDiagSweep 1.15s ease-in-out forwards;
+  animation: txDiagSweep 1.35s ease-in-out forwards;
 }
 
 @keyframes txBannerPop {

@@ -154,7 +154,7 @@ export class GameHUD {
     stage: number,
     env: StageEnvironment,
     effect: StageTransitionEffect,
-    durationMs = 1150
+    durationMs = 1350
   ): void {
     if (this.transitionTimeoutId !== null) {
       clearTimeout(this.transitionTimeoutId);
@@ -180,18 +180,23 @@ export class GameHUD {
     void this.transitionEl.offsetWidth;
     this.transitionEl.classList.add('hud-stage-transition--active');
 
+    // Safety fallback in case animation frame loop is paused externally
     this.transitionTimeoutId = setTimeout(() => {
-      this.transitionEl.classList.remove('hud-stage-transition--active');
-      this.transitionEl.classList.add('hidden');
-      this.transitionTimeoutId = null;
-    }, durationMs);
+      this.clearStageTransition();
+    }, durationMs + 450);
   }
 
-  public dispose(): void {
+  public clearStageTransition(): void {
     if (this.transitionTimeoutId !== null) {
       clearTimeout(this.transitionTimeoutId);
       this.transitionTimeoutId = null;
     }
+    this.transitionEl.classList.remove('hud-stage-transition--active');
+    this.transitionEl.classList.add('hidden');
+  }
+
+  public dispose(): void {
+    this.clearStageTransition();
   }
 
   private renderSkeleton(): void {
