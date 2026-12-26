@@ -49,6 +49,61 @@ function isInsideUpgradeTrack(x: number, z: number, segments: readonly TrackSegm
   return false;
 }
 
+/** Continuous 2D slab intersection preventing high-speed projectiles from tunneling at low FPS. */
+function segmentIntersectsBox(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  boxX: number,
+  boxZ: number,
+  halfW: number,
+  halfD: number
+): boolean {
+  let tMin = 0;
+  let tMax = 1;
+  const dx = x1 - x0;
+  if (Math.abs(dx) < 1e-8) {
+    if (Math.abs(x0 - boxX) > halfW) return false;
+  } else {
+    const invDx = 1 / dx;
+    const t1 = (boxX - halfW - x0) * invDx;
+    const t2 = (boxX + halfW - x0) * invDx;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+    if (tMin > tMax) return false;
+  }
+  const dz = z1 - z0;
+  if (Math.abs(dz) < 1e-8) {
+    return Math.abs(z0 - boxZ) <= halfD;
+  }
+  const invDz = 1 / dz;
+  const t1 = (boxZ - halfD - z0) * invDz;
+  const t2 = (boxZ + halfD - z0) * invDz;
+  tMin = Math.max(tMin, Math.min(t1, t2));
+  tMax = Math.min(tMax, Math.max(t1, t2));
+  return tMin <= tMax;
+}
+
+/** Continuous segment-circle intersection preventing projectile tunneling through circular targets. */
+function segmentIntersectsCircle(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  cx: number,
+  cz: number,
+  radius: number
+): boolean {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const lenSq = dx * dx + dz * dz;
+  const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, ((cx - x0) * dx + (cz - z0) * dz) / lenSq)) : 0;
+  const nearX = x0 + t * dx - cx;
+  const nearZ = z0 + t * dz - cz;
+  return nearX * nearX + nearZ * nearZ <= radius * radius;
+}
+
 export class GameSimulation {
   private state: SimulationState;
   private modifiers: MetaModifiers;
@@ -380,6 +435,8 @@ export class GameSimulation {
   private updateProjectiles(dt: number): void {
     for (const p of this.state.projectiles) {
       if (!p.alive) continue;
+      const prevX = p.x;
+      const prevZ = p.z;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
       p.life -= dt;
@@ -390,7 +447,7 @@ export class GameSimulation {
 
       for (const gate of this.state.gates) {
         if (gate.broken) continue;
-        if (Math.abs(p.x - gate.x) <= gate.width * 0.55 && Math.abs(p.z - gate.z) <= 0.75) {
+        if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, gate.x, gate.z, gate.width * 0.55, 0.75)) {
           gate.hp = Math.max(0, gate.hp - p.damage);
           gate.hitFlash = 0.12;
           p.alive = false;
@@ -408,7 +465,7 @@ export class GameSimulation {
 
       for (const mg of this.state.mathGates) {
         if (mg.consumed) continue;
-        if (Math.abs(p.x - mg.x) <= mg.width * 0.5 && Math.abs(p.z - mg.z) <= 0.65) {
+        if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, mg.x, mg.z, mg.width * 0.5, 0.65)) {
           this.chargeMathGate(mg, p.damage);
           p.alive = false;
           break;
@@ -418,7 +475,7 @@ export class GameSimulation {
 
       for (const barrel of this.state.barrels) {
         if (barrel.exploded) continue;
-        if (Math.hypot(p.x - barrel.x, p.z - barrel.z) <= barrel.radius + 0.32) {
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, barrel.x, barrel.z, barrel.radius + 0.32)) {
           barrel.hp = Math.max(0, barrel.hp - p.damage);
           barrel.hitFlash = 0.12;
           p.alive = false;
@@ -432,7 +489,7 @@ export class GameSimulation {
 
       for (const ped of this.state.pedestals) {
         if (ped.broken) continue;
-        if (Math.hypot(p.x - ped.x, p.z - ped.z) <= ped.radius + 0.35) {
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, ped.x, ped.z, ped.radius + 0.35)) {
           ped.hp = Math.max(0, ped.hp - p.damage);
           ped.hitFlash = 0.12;
           p.alive = false;
@@ -448,8 +505,16 @@ export class GameSimulation {
       for (const obs of this.state.obstacles) {
         if (obs.broken) continue;
         if (
-          Math.abs(p.x - obs.x) <= obs.width * 0.52 &&
-          Math.abs(p.z - obs.z) <= obs.depth * 0.55
+          segmentIntersectsBox(
+            prevX,
+            prevZ,
+            p.x,
+            p.z,
+            obs.x,
+            obs.z,
+            obs.width * 0.52,
+            obs.depth * 0.55
+          )
         ) {
           p.alive = false;
           obs.hitFlash = 0.1;
@@ -473,7 +538,7 @@ export class GameSimulation {
 
       for (const enemy of this.state.enemies) {
         if (enemy.dead) continue;
-        if (Math.hypot(p.x - enemy.x, p.z - enemy.z) <= enemy.radius + 0.32) {
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, enemy.x, enemy.z, enemy.radius + 0.32)) {
           this.damageEnemy(enemy, p.damage);
           if (p.splashRadius > 0) {
             for (const other of this.state.enemies) {

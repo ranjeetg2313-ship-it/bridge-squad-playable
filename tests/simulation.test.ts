@@ -267,4 +267,20 @@ describe('GameSimulation', () => {
     expect(evs.some((e) => e.type === 'hazard_hit')).toBe(true);
     expect(sim.getState().squadCount).toBeLessThan(countBeforeImpact);
   });
+
+  it('prevents bullet tunneling at coarse 20fps steps across all 8 starting stages', () => {
+    for (let stage = 1; stage <= 8; stage++) {
+      const sim = new GameSimulation(stage, 0);
+      sim.startRun(stage, 0);
+      for (let step = 0; step < 80; step++) {
+        sim.step(0.05);
+        if (sim.getState().squadZ < -26 && sim.getState().squadCount >= 4) break;
+      }
+      const st = sim.getState();
+      expect(st.phase).toBe('playing');
+      expect(st.squadZ).toBeLessThan(-26);
+      expect(st.squadCount).toBeGreaterThanOrEqual(4);
+      expect(st.gates[0]?.broken).toBe(true);
+    }
+  });
 });

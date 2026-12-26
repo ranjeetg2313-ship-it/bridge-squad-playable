@@ -144,6 +144,7 @@ async function bootstrap(): Promise<void> {
       onChangeStartStage: (delta: -1 | 1) => {
         selectedStartStage = Math.max(1, Math.min(8, selectedStartStage + delta));
         sim.selectPreviewStage(selectedStartStage);
+        hud.update(sim.getState());
       },
       onToggleLocalSound: () => {
         const next = !audio.isEnabled();
