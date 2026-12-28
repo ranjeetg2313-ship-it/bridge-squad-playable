@@ -15,9 +15,13 @@ export type BulletStyle =
 export type BridgeCurveProfile =
   | 'ocean_s_bend'
   | 'canyon_sweep'
+  | 'left_hook_bend'
   | 'serpentine'
   | 'chicane_sprint'
-  | 'void_helix';
+  | 'double_horseshoe'
+  | 'zigzag_slalom'
+  | 'void_helix'
+  | 'reverse_canyon';
 export type StageEnvironment =
   | 'ocean_bridge'
   | 'desert_canyon'
@@ -36,7 +40,12 @@ export type StageTransitionEffect =
   | 'magma'
   | 'cyber'
   | 'void';
-export type PathLayout = 'right_tracks' | 'left_tracks' | 'center_split' | 'zigzag_gauntlet';
+export type PathLayout =
+  | 'right_tracks'
+  | 'left_tracks'
+  | 'center_split'
+  | 'zigzag_gauntlet'
+  | 'outer_slalom';
 export type ObstacleKind = 'safe' | 'barricade' | 'spikes';
 
 export interface MetaModifiers {

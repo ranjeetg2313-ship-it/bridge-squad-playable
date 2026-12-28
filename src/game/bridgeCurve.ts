@@ -35,12 +35,20 @@ export function getBridgeCenterOffsetX(z: number, profile: BridgeCurveProfile): 
       return ramp * (9.5 * Math.sin(dist * 0.045) + 2.6 * Math.sin(dist * 0.022));
     case 'canyon_sweep':
       return ramp * (11.5 * Math.sin(dist * 0.036) - 3.8 * (1 - Math.cos(dist * 0.024)));
+    case 'left_hook_bend':
+      return ramp * (-11.0 * Math.sin(dist * 0.042) + 3.2 * Math.sin(dist * 0.084));
     case 'serpentine':
       return ramp * (10.2 * Math.sin(dist * 0.052));
     case 'chicane_sprint':
-      return ramp * 11.0 * Math.tanh(1.35 * Math.sin(dist * 0.04));
+      return ramp * 11.0 * Math.tanh(1.45 * Math.sin(dist * 0.04));
+    case 'double_horseshoe':
+      return ramp * (12.8 * Math.sin(dist * 0.028) + 2.4 * (1 - Math.cos(dist * 0.056)));
+    case 'zigzag_slalom':
+      return ramp * (8.4 * Math.sin(dist * 0.062) - 3.0 * Math.sin(dist * 0.031));
     case 'void_helix':
       return ramp * (10.2 * Math.sin(dist * 0.048) + 3.0 * Math.sin(dist * 0.082));
+    case 'reverse_canyon':
+      return ramp * (-10.5 * Math.sin(dist * 0.033) + 4.4 * (1 - Math.cos(dist * 0.025)));
     default:
       return 0;
   }

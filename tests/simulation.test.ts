@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { getStageTransitionEffect, SQUAD_MAX_X, SQUAD_MIN_X, TRACK_X } from '../src/game/levels';
+import {
+  buildStageBlueprint,
+  getStageTransitionEffect,
+  LEVEL_THEME_CURVE_COMBINATIONS,
+  SQUAD_MAX_X,
+  SQUAD_MIN_X,
+  TOTAL_LEVEL_COMBINATIONS,
+  TRACK_X,
+} from '../src/game/levels';
 import { GameSimulation } from '../src/game/simulation';
 
 function advanceSeconds(sim: GameSimulation, seconds: number, stepSize = 1 / 60): void {
@@ -444,13 +452,36 @@ describe('GameSimulation', () => {
     expect(sawMortarImpact).toBe(true);
   });
 
-  it('assigns distinct curvy bridge profiles across all 8 stages', () => {
-    const profiles = new Set<string>();
-    for (let s = 1; s <= 8; s++) {
-      const sim = new GameSimulation(s, 0);
-      profiles.add(sim.getState().curveProfile);
+  it('combines 8 themes x 9 unique curves x 5 track layouts into non-repeating levels and supports custom mixes', () => {
+    expect(LEVEL_THEME_CURVE_COMBINATIONS).toBe(72);
+    expect(TOTAL_LEVEL_COMBINATIONS).toBe(360);
+
+    // Stages 1..9 have 9 distinct curves; Stages 1..72 produce 72 unique (theme, curve) pairings
+    const firstNineCurves = new Set<string>();
+    const themeCurvePairs = new Set<string>();
+    const fullCombos = new Set<string>();
+
+    for (let s = 1; s <= TOTAL_LEVEL_COMBINATIONS; s++) {
+      const bp = buildStageBlueprint(s);
+      if (s <= 9) firstNineCurves.add(bp.curveProfile);
+      if (s <= LEVEL_THEME_CURVE_COMBINATIONS) themeCurvePairs.add(`${bp.environment}:${bp.curveProfile}`);
+      fullCombos.add(`${bp.environment}:${bp.curveProfile}:${bp.pathLayout}`);
     }
-    expect(profiles.size).toBe(5);
+
+    expect(firstNineCurves.size).toBe(9);
+    expect(themeCurvePairs.size).toBe(72);
+    expect(fullCombos.size).toBe(360);
+
+    // Verify custom combinations of theme x curve x layout can be built directly
+    const customSim = new GameSimulation(1, 0, undefined, {
+      environment: 'lava_canyon',
+      curveProfile: 'double_horseshoe',
+      pathLayout: 'outer_slalom',
+    });
+    const st = customSim.getState();
+    expect(st.environment).toBe('lava_canyon');
+    expect(st.curveProfile).toBe('double_horseshoe');
+    expect(st.pathLayout).toBe('outer_slalom');
   });
 
   it('fires bullets along strictly straight Euclidean world rays even on curved bridge bends', () => {

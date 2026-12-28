@@ -1,5 +1,5 @@
 import { type BridgeWorldTransform, sampleBridgeTransform } from './bridgeCurve';
-import { buildStageBlueprint, SQUAD_MAX_X, SQUAD_MIN_X } from './levels';
+import { buildStageBlueprint, SQUAD_MAX_X, SQUAD_MIN_X, type StageBlueprintOptions } from './levels';
 import type {
   BarrelEntity,
   BulletStyle,
@@ -132,9 +132,14 @@ export class GameSimulation {
   private nextId = 1;
   private events: SimulationEvent[] = [];
 
-  constructor(initialStage = 1, initialScore = 0, modifiers: MetaModifiers = DEFAULT_MODIFIERS) {
+  constructor(
+    initialStage = 1,
+    initialScore = 0,
+    modifiers: MetaModifiers = DEFAULT_MODIFIERS,
+    stageOptions?: StageBlueprintOptions
+  ) {
     this.modifiers = { ...modifiers };
-    this.state = this.createInitialState(initialStage, initialScore, 'title');
+    this.state = this.createInitialState(initialStage, initialScore, 'title', stageOptions);
   }
 
   public setModifiers(modifiers: MetaModifiers): void {
@@ -144,8 +149,13 @@ export class GameSimulation {
     }
   }
 
-  private createInitialState(stage: number, score: number, phase: GamePhase): SimulationState {
-    const blueprint = buildStageBlueprint(stage);
+  private createInitialState(
+    stage: number,
+    score: number,
+    phase: GamePhase,
+    stageOptions?: StageBlueprintOptions
+  ): SimulationState {
+    const blueprint = buildStageBlueprint(stage, stageOptions);
     this.fireCooldown = 0;
     this.tankFireCooldown = 0;
     this.droneFireCooldown = 0;
@@ -200,8 +210,8 @@ export class GameSimulation {
     return copy;
   }
 
-  public startRun(stage = 1, carryScore = 0): void {
-    this.state = this.createInitialState(stage, carryScore, 'playing');
+  public startRun(stage = 1, carryScore = 0, stageOptions?: StageBlueprintOptions): void {
+    this.state = this.createInitialState(stage, carryScore, 'playing', stageOptions);
   }
 
   public restartStage(): void {

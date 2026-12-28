@@ -27,7 +27,7 @@ export const TRACK_X: Record<TrackColor, number> = {
   cyan: 4.35,
 };
 
-const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
+export const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
   'ocean_bridge',
   'desert_canyon',
   'toxic_swamp',
@@ -38,16 +38,24 @@ const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
   'void_citadel',
 ];
 
-const CURVE_PROFILE_MAP: Record<StageEnvironment, BridgeCurveProfile> = {
-  ocean_bridge: 'ocean_s_bend',
-  desert_canyon: 'canyon_sweep',
-  toxic_swamp: 'serpentine',
-  arctic_glacier: 'chicane_sprint',
-  sunset_viaduct: 'ocean_s_bend',
-  lava_canyon: 'canyon_sweep',
-  cyber_skyway: 'serpentine',
-  void_citadel: 'void_helix',
-};
+/** 9 distinct bridge curve geometries coprime with 8 themes -> 72 unique theme x curve pairings. */
+export const CURVE_ROTATION: readonly BridgeCurveProfile[] = [
+  'ocean_s_bend',
+  'canyon_sweep',
+  'left_hook_bend',
+  'serpentine',
+  'chicane_sprint',
+  'double_horseshoe',
+  'zigzag_slalom',
+  'void_helix',
+  'reverse_canyon',
+];
+
+export interface StageBlueprintOptions {
+  environment?: StageEnvironment;
+  curveProfile?: BridgeCurveProfile;
+  pathLayout?: PathLayout;
+}
 
 const STAGE_TRANSITION_MAP: Record<StageEnvironment, StageTransitionEffect> = {
   ocean_bridge: 'hydropulse',
@@ -65,12 +73,17 @@ export function getStageTransitionEffect(env: StageEnvironment): StageTransition
   return STAGE_TRANSITION_MAP[env];
 }
 
-const LAYOUT_ROTATION: readonly PathLayout[] = [
+export const LAYOUT_ROTATION: readonly PathLayout[] = [
   'right_tracks',
   'left_tracks',
   'center_split',
   'zigzag_gauntlet',
+  'outer_slalom',
 ];
+
+export const LEVEL_THEME_CURVE_COMBINATIONS = ENVIRONMENT_ROTATION.length * CURVE_ROTATION.length;
+export const TOTAL_LEVEL_COMBINATIONS =
+  ENVIRONMENT_ROTATION.length * CURVE_ROTATION.length * LAYOUT_ROTATION.length;
 
 function getTrackXsForLayout(layout: PathLayout, half: 1 | 2): Record<TrackColor, number> {
   if (layout === 'left_tracks') {
@@ -78,6 +91,11 @@ function getTrackXsForLayout(layout: PathLayout, half: 1 | 2): Record<TrackColor
   }
   if (layout === 'center_split') {
     return { blue: -0.95, yellow: 0.25, cyan: 1.45 };
+  }
+  if (layout === 'outer_slalom') {
+    return half === 1
+      ? { blue: -4.15, yellow: -2.8, cyan: 4.35 }
+      : { blue: -0.95, yellow: 0.25, cyan: 1.45 };
   }
   if (layout === 'zigzag_gauntlet' && half === 2) {
     return { blue: -1.45, yellow: -2.8, cyan: -4.15 };
@@ -90,6 +108,12 @@ function getCombatCenterForLayout(layout: PathLayout, half: 1 | 2, side: 'main' 
     return 2.1;
   }
   if (layout === 'center_split') {
+    return side === 'main' ? -3.05 : 3.35;
+  }
+  if (layout === 'outer_slalom') {
+    if (half === 1) {
+      return side === 'main' ? 0.2 : 1.75;
+    }
     return side === 'main' ? -3.05 : 3.35;
   }
   if (layout === 'zigzag_gauntlet' && half === 2) {
@@ -373,15 +397,19 @@ function createSpikeCrusher(
 }
 
 /**
- * Builds gradually escalating stages across all 8 distinct environments
- * and 4 bridge track topologies, increasing enemy HP, speed, and defenses slowly.
+ * Builds gradually escalating levels by combining 8 environments x 9 distinct bridge
+ * curves x 5 track topologies (360 unique combinations, 72 unique theme x curve pairings),
+ * with optional overrides for constructing custom theme/geometry mixes directly.
  */
-export function buildStageBlueprint(stageNumber: number): StageBlueprint {
+export function buildStageBlueprint(stageNumber: number, options?: StageBlueprintOptions): StageBlueprint {
   const stage = Math.max(1, Math.floor(stageNumber));
   const scale = 1 + (stage - 1) * 0.18;
-  const environment = ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
-  const pathLayout = LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
-  const curveProfile = CURVE_PROFILE_MAP[environment];
+  const environment =
+    options?.environment ?? ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
+  const pathLayout =
+    options?.pathLayout ?? LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
+  const curveProfile =
+    options?.curveProfile ?? CURVE_ROTATION[(stage - 1) % CURVE_ROTATION.length] ?? 'ocean_s_bend';
   const forwardSpeed = Number((10.4 + (stage - 1) * 0.24).toFixed(2));
   const length = 356 + Math.min(stage - 1, 7) * 18;
 
@@ -434,8 +462,18 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   ];
 
   // Paired choice / shoot-to-pump multiplier gates positioned in active combat lanes
-  const mathGateLeftX = pathLayout === 'center_split' ? -3.1 : c1 - 1.35;
-  const mathGateRightX = pathLayout === 'center_split' ? 3.35 : c1 + 1.35;
+  const mathGateLeftX =
+    pathLayout === 'center_split'
+      ? -3.1
+      : pathLayout === 'outer_slalom'
+        ? -0.85
+        : c1 - 1.35;
+  const mathGateRightX =
+    pathLayout === 'center_split'
+      ? 3.35
+      : pathLayout === 'outer_slalom'
+        ? 1.75
+        : c1 + 1.35;
   const mathGates: MathGateEntity[] = [
     {
       id: `s${stage}_mg_1_left`,
