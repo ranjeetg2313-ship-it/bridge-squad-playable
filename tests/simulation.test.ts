@@ -355,13 +355,14 @@ describe('GameSimulation', () => {
     sim60.setTargetX(-1.85);
     sim240.setTargetX(-1.85);
 
-    advanceSeconds(sim60, 4.0, 1 / 60);
-    advanceSeconds(sim240, 4.0, 1 / 240);
+    advanceSeconds(sim60, 4.3, 1 / 60);
+    advanceSeconds(sim240, 4.3, 1 / 240);
 
     const s60 = sim60.getState();
     const s240 = sim240.getState();
     expect(Math.abs(s60.squadZ - s240.squadZ)).toBeLessThan(0.5);
     expect(Math.abs(s60.squadX - s240.squadX)).toBeLessThan(0.05);
+    expect(Math.abs(s60.kills - s240.kills)).toBeLessThanOrEqual(1);
     expect(s240.kills).toBeGreaterThanOrEqual(4);
   });
 
@@ -372,11 +373,12 @@ describe('GameSimulation', () => {
     const bomber = sim.getState().enemies.find((e) => e.id === 's1_bomber_1')!;
     expect(bomber).toBeDefined();
 
-    // Steer down -0.95 toward bomber with low-DPS squad so it survives approach and triggers fuse
-    sim.setTargetX(-0.95);
+    // Collect initial blue lane cleanly past z=-54 (clearing Horde 1), then hold center-left at low DPS so bomber intercepts
     let sawFuseWindup = false;
     let sawBomberBlast = false;
-    for (let i = 0; i < 600 && sim.getState().phase === 'playing'; i++) {
+    for (let i = 0; i < 650 && sim.getState().phase === 'playing'; i++) {
+      const z = sim.getState().squadZ;
+      sim.setTargetX(z > -54 ? TRACK_X.blue : -0.95);
       sim.step(1 / 60);
       if (bomber.slamWindup > 0) sawFuseWindup = true;
       if (sawFuseWindup && bomber.dead) {
@@ -449,5 +451,40 @@ describe('GameSimulation', () => {
       profiles.add(sim.getState().curveProfile);
     }
     expect(profiles.size).toBe(5);
+  });
+
+  it('fires bullets along strictly straight Euclidean world rays even on curved bridge bends', () => {
+    const sim = new GameSimulation(1, 0);
+    sim.startRun(1, 0);
+    // Clear Gate 2 on Blue track, then steer onto the Ocean S-bend curve past z = -42
+    sim.setTargetX(TRACK_X.blue);
+    advanceSeconds(sim, 3.6);
+    sim.setTargetX(-0.4);
+    advanceSeconds(sim, 1.0);
+
+    let bullet = undefined;
+    for (let t = 0; t < 20; t++) {
+      sim.step(1 / 60);
+      bullet = sim.getState().projectiles.find((p) => p.alive && !p.hostile);
+      if (bullet) break;
+    }
+    expect(bullet).toBeDefined();
+    if (!bullet) return;
+
+    const vx0 = bullet.vx;
+    const vz0 = bullet.vz;
+    let prevX = bullet.x;
+    let prevZ = bullet.z;
+
+    for (let i = 0; i < 10; i++) {
+      sim.step(1 / 60);
+      if (!bullet.alive) break;
+      expect(bullet.vx).toBeCloseTo(vx0, 6);
+      expect(bullet.vz).toBeCloseTo(vz0, 6);
+      expect(bullet.x - prevX).toBeCloseTo(vx0 / 60, 5);
+      expect(bullet.z - prevZ).toBeCloseTo(vz0 / 60, 5);
+      prevX = bullet.x;
+      prevZ = bullet.z;
+    }
   });
 });

@@ -169,6 +169,8 @@ export interface ProjectileEntity {
   totalLife?: number;
   targetX?: number;
   targetZ?: number;
+  impactLocalX?: number;
+  impactLocalZ?: number;
 }
 
 export interface FloatingPopup {

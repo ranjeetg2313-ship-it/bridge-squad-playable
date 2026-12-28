@@ -1,3 +1,4 @@
+import { type BridgeWorldTransform, sampleBridgeTransform } from './bridgeCurve';
 import { buildStageBlueprint, SQUAD_MAX_X, SQUAD_MIN_X } from './levels';
 import type {
   BarrelEntity,
@@ -74,6 +75,33 @@ function segmentIntersectsBox(
   tMin = Math.max(tMin, Math.min(t1, t2));
   tMax = Math.min(tMax, Math.max(t1, t2));
   return tMin <= tMax;
+}
+
+function segmentIntersectsOrientedBox(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  boxTr: BridgeWorldTransform,
+  halfW: number,
+  halfD: number
+): boolean {
+  const cosH = Math.cos(boxTr.headingRad);
+  const sinH = Math.sin(boxTr.headingRad);
+  const dx0 = x0 - boxTr.x;
+  const dz0 = z0 - boxTr.z;
+  const dx1 = x1 - boxTr.x;
+  const dz1 = z1 - boxTr.z;
+  return segmentIntersectsBox(
+    dx0 * cosH - dz0 * sinH,
+    dx0 * sinH + dz0 * cosH,
+    dx1 * cosH - dz1 * sinH,
+    dx1 * sinH + dz1 * cosH,
+    0,
+    0,
+    halfW,
+    halfD
+  );
 }
 
 /** Continuous segment-circle intersection preventing projectile tunneling through circular targets. */
@@ -326,6 +354,7 @@ export class GameSimulation {
 
   private fireSquadWeapons(dt: number): void {
     const spec = WEAPON_SPECS[this.state.weaponTier];
+    const cp = this.state.curveProfile;
     const overdriveRate = this.state.overdriveTimer > 0 ? 0.68 : 1;
     this.fireCooldown -= dt;
 
@@ -339,19 +368,28 @@ export class GameSimulation {
       for (let i = 0; i < visualBarrels; i++) {
         if (this.state.projectiles.length >= MAX_ACTIVE_PROJECTILES) break;
         const spreadOffset = visualBarrels === 1 ? 0 : ((i / (visualBarrels - 1)) * 2 - 1) * halfSpread;
-        const vx = spreadOffset * 0.45;
+        const barrelLocalX = Math.max(-4.5, Math.min(4.9, this.state.squadX + spreadOffset));
+        const originW = sampleBridgeTransform(barrelLocalX, 0.95, this.state.squadZ - 0.6, cp);
+        // Aim straight world chord down the lane ~6m ahead so nearby targets connect cleanly while long-range rays fly strictly straight
+        const aimW = sampleBridgeTransform(barrelLocalX, 0.95, this.state.squadZ - 6.0, cp);
+        const dx = aimW.x - originW.x;
+        const dz = aimW.z - originW.z;
+        const dist = Math.max(1, Math.hypot(dx, dz));
+        const fx = dx / dist;
+        const fz = dz / dist;
+        const latSpread = spreadOffset * 0.45;
         this.state.projectiles.push({
           id: `p_${this.nextId++}`,
-          x: Math.max(-4.5, Math.min(4.9, this.state.squadX + spreadOffset)),
-          y: 0.95,
-          z: this.state.squadZ - 0.6,
-          vx,
-          vz: -spec.speed,
+          x: originW.x,
+          y: originW.y,
+          z: originW.z,
+          vx: fx * spec.speed + -fz * latSpread,
+          vz: fz * spec.speed + fx * latSpread,
           damage: dmgPerShot,
           splashRadius: 0,
           style: this.state.overdriveTimer > 0 ? 'heavy' : spec.style,
           alive: true,
-          life: 1.05,
+          life: 0.92,
         });
       }
       this.events.push({ type: 'shoot', x: this.state.squadX, z: this.state.squadZ });
@@ -361,18 +399,24 @@ export class GameSimulation {
       this.tankFireCooldown -= dt;
       if (this.tankFireCooldown <= 0 && this.state.projectiles.length < MAX_ACTIVE_PROJECTILES) {
         this.tankFireCooldown = 0.42;
+        const tankLocalX = Math.max(-4.3, this.state.squadX - 1.15);
+        const tankW = sampleBridgeTransform(tankLocalX, 1.1, this.state.squadZ - 0.9, cp);
+        const tankAimW = sampleBridgeTransform(tankLocalX, 1.1, this.state.squadZ - 7.5, cp);
+        const dx = tankAimW.x - tankW.x;
+        const dz = tankAimW.z - tankW.z;
+        const dist = Math.max(1, Math.hypot(dx, dz));
         this.state.projectiles.push({
           id: `p_${this.nextId++}`,
-          x: Math.max(-4.3, this.state.squadX - 1.15),
-          y: 1.1,
-          z: this.state.squadZ - 0.9,
-          vx: 0,
-          vz: -58,
+          x: tankW.x,
+          y: tankW.y,
+          z: tankW.z,
+          vx: (dx / dist) * 58,
+          vz: (dz / dist) * 58,
           damage: 24 * this.modifiers.damageMult,
           splashRadius: 2.3,
           style: 'shell',
           alive: true,
-          life: 1.2,
+          life: 1.05,
         });
       }
     }
@@ -381,16 +425,20 @@ export class GameSimulation {
       this.droneFireCooldown -= dt;
       if (this.droneFireCooldown <= 0 && this.state.projectiles.length < MAX_ACTIVE_PROJECTILES) {
         this.droneFireCooldown = 0.16;
+        const originW = sampleBridgeTransform(this.state.squadX, 2.4, this.state.squadZ - 0.4, cp);
         const target = this.findNearestEnemyAhead();
-        const dx = target ? target.x - this.state.squadX : 0;
-        const dz = target ? target.z - (this.state.squadZ - 0.5) : -30;
+        const targetW = target
+          ? sampleBridgeTransform(target.x, 1.0, target.z, cp)
+          : sampleBridgeTransform(this.state.squadX, 1.0, this.state.squadZ - 30, cp);
+        const dx = targetW.x - originW.x;
+        const dz = targetW.z - originW.z;
         const dist = Math.max(1, Math.hypot(dx, dz));
         const speed = 72;
         this.state.projectiles.push({
           id: `p_${this.nextId++}`,
-          x: this.state.squadX,
-          y: 2.4,
-          z: this.state.squadZ - 0.4,
+          x: originW.x,
+          y: originW.y,
+          z: originW.z,
           vx: (dx / dist) * speed,
           vz: (dz / dist) * speed,
           damage: 10 * this.modifiers.damageMult,
@@ -418,6 +466,33 @@ export class GameSimulation {
   }
 
   private updateProjectiles(dt: number): void {
+    if (this.state.projectiles.length === 0) return;
+    const cp = this.state.curveProfile;
+    const squadZ = this.state.squadZ;
+    const squadW = sampleBridgeTransform(this.state.squadX, 0, squadZ, cp);
+
+    // Pre-sample world transforms once per substep for objects within maximum bullet travel window
+    const minActiveZ = squadZ - 85;
+    const maxActiveZ = squadZ + 12;
+    const activeGates = this.state.gates
+      .filter((g) => !g.broken && g.z >= minActiveZ && g.z <= maxActiveZ)
+      .map((gate) => ({ gate, tr: sampleBridgeTransform(gate.x, 0, gate.z, cp) }));
+    const activeMathGates = this.state.mathGates
+      .filter((m) => !m.consumed && m.z >= minActiveZ && m.z <= maxActiveZ)
+      .map((mg) => ({ mg, tr: sampleBridgeTransform(mg.x, 0, mg.z, cp) }));
+    const activeBarrels = this.state.barrels
+      .filter((b) => !b.exploded && b.z >= minActiveZ && b.z <= maxActiveZ)
+      .map((barrel) => ({ barrel, tr: sampleBridgeTransform(barrel.x, 0, barrel.z, cp) }));
+    const activePedestals = this.state.pedestals
+      .filter((pd) => !pd.broken && pd.z >= minActiveZ && pd.z <= maxActiveZ)
+      .map((ped) => ({ ped, tr: sampleBridgeTransform(ped.x, 0, ped.z, cp) }));
+    const activeObstacles = this.state.obstacles
+      .filter((o) => !o.broken && o.z >= minActiveZ && o.z <= maxActiveZ)
+      .map((obs) => ({ obs, tr: sampleBridgeTransform(obs.x, 0, obs.z, cp) }));
+    const activeEnemies = this.state.enemies
+      .filter((e) => !e.dead && e.z >= minActiveZ && e.z <= maxActiveZ)
+      .map((enemy) => ({ enemy, tr: sampleBridgeTransform(enemy.x, 0, enemy.z, cp) }));
+
     for (const p of this.state.projectiles) {
       if (!p.alive) continue;
       const prevX = p.x;
@@ -433,12 +508,14 @@ export class GameSimulation {
         if (p.life <= 0) {
           p.alive = false;
           const splashR = p.splashRadius > 0 ? p.splashRadius : 1.65;
-          const impactX = p.targetX ?? p.x;
-          const impactZ = p.targetZ ?? p.z;
+          const impactWorldX = p.targetX ?? p.x;
+          const impactWorldZ = p.targetZ ?? p.z;
+          const impactLocalX = p.impactLocalX ?? this.state.squadX;
+          const impactLocalZ = p.impactLocalZ ?? this.state.squadZ;
           this.state.shockwaves.push({
             id: `sw_${this.nextId++}`,
-            x: impactX,
-            z: impactZ,
+            x: impactLocalX,
+            z: impactLocalZ,
             age: 0,
             duration: 0.44,
             maxRadius: splashR,
@@ -446,15 +523,15 @@ export class GameSimulation {
           });
           const squadReach = Math.min(1.4, 0.55 + Math.sqrt(Math.max(1, this.state.squadCount)) * 0.11);
           if (
-            Math.hypot(this.state.squadX - impactX, this.state.squadZ - impactZ) <= splashR + squadReach * 0.45 &&
+            Math.hypot(squadW.x - impactWorldX, squadW.z - impactWorldZ) <= splashR + squadReach * 0.45 &&
             this.state.squadCount > 0 &&
             this.state.invulnTimer <= 0
           ) {
-            this.applyCasualties(p.damage, impactX, impactZ);
+            this.applyCasualties(p.damage, impactLocalX, impactLocalZ);
             this.state.invulnTimer = 0.22;
             this.state.screenShake = Math.max(this.state.screenShake, 0.34);
           }
-          this.events.push({ type: 'enemy_attack', x: impactX, z: impactZ });
+          this.events.push({ type: 'enemy_attack', x: impactLocalX, z: impactLocalZ });
           continue;
         }
         continue;
@@ -467,7 +544,7 @@ export class GameSimulation {
 
       if (p.hostile) {
         const hitRadius = Math.min(1.05, 0.48 + Math.sqrt(Math.max(1, this.state.squadCount)) * 0.08);
-        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, this.state.squadX, this.state.squadZ, hitRadius)) {
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, squadW.x, squadW.z, hitRadius)) {
           p.alive = false;
           if (this.state.squadCount > 0 && this.state.invulnTimer <= 0) {
             this.applyCasualties(p.damage, this.state.squadX, this.state.squadZ);
@@ -481,10 +558,10 @@ export class GameSimulation {
       const segMinZ = prevZ < p.z ? prevZ : p.z;
       const segMaxZ = prevZ > p.z ? prevZ : p.z;
 
-      for (const gate of this.state.gates) {
+      for (const { gate, tr } of activeGates) {
         if (gate.broken) continue;
-        if (gate.z + 0.8 < segMinZ || gate.z - 0.8 > segMaxZ) continue;
-        if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, gate.x, gate.z, gate.width * 0.55, 0.75)) {
+        if (tr.z + 2.5 < segMinZ || tr.z - 2.5 > segMaxZ) continue;
+        if (segmentIntersectsOrientedBox(prevX, prevZ, p.x, p.z, tr, gate.width * 0.55, 0.75)) {
           gate.hp = Math.max(0, gate.hp - p.damage);
           gate.hitFlash = 0.12;
           p.alive = false;
@@ -500,10 +577,10 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      for (const mg of this.state.mathGates) {
+      for (const { mg, tr } of activeMathGates) {
         if (mg.consumed) continue;
-        if (mg.z + 0.7 < segMinZ || mg.z - 0.7 > segMaxZ) continue;
-        if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, mg.x, mg.z, mg.width * 0.5, 0.65)) {
+        if (tr.z + 2.5 < segMinZ || tr.z - 2.5 > segMaxZ) continue;
+        if (segmentIntersectsOrientedBox(prevX, prevZ, p.x, p.z, tr, mg.width * 0.5, 0.65)) {
           this.chargeMathGate(mg, p.damage);
           p.alive = false;
           break;
@@ -511,10 +588,10 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      for (const barrel of this.state.barrels) {
+      for (const { barrel, tr } of activeBarrels) {
         if (barrel.exploded) continue;
-        if (barrel.z + 1.0 < segMinZ || barrel.z - 1.0 > segMaxZ) continue;
-        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, barrel.x, barrel.z, barrel.radius + 0.32)) {
+        if (tr.z + 1.5 < segMinZ || tr.z - 1.5 > segMaxZ) continue;
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, tr.x, tr.z, barrel.radius + 0.32)) {
           barrel.hp = Math.max(0, barrel.hp - p.damage);
           barrel.hitFlash = 0.12;
           p.alive = false;
@@ -526,10 +603,10 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      for (const ped of this.state.pedestals) {
+      for (const { ped, tr } of activePedestals) {
         if (ped.broken) continue;
-        if (ped.z + 1.5 < segMinZ || ped.z - 1.5 > segMaxZ) continue;
-        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, ped.x, ped.z, ped.radius + 0.35)) {
+        if (tr.z + 2.0 < segMinZ || tr.z - 2.0 > segMaxZ) continue;
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, tr.x, tr.z, ped.radius + 0.35)) {
           ped.hp = Math.max(0, ped.hp - p.damage);
           ped.hitFlash = 0.12;
           p.alive = false;
@@ -542,22 +619,11 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      for (const obs of this.state.obstacles) {
+      for (const { obs, tr } of activeObstacles) {
         if (obs.broken) continue;
-        const obsMarginZ = obs.depth * 0.55 + 0.1;
-        if (obs.z + obsMarginZ < segMinZ || obs.z - obsMarginZ > segMaxZ) continue;
-        if (
-          segmentIntersectsBox(
-            prevX,
-            prevZ,
-            p.x,
-            p.z,
-            obs.x,
-            obs.z,
-            obs.width * 0.52,
-            obs.depth * 0.55
-          )
-        ) {
+        const obsMarginZ = obs.depth * 0.55 + 2.0;
+        if (tr.z + obsMarginZ < segMinZ || tr.z - obsMarginZ > segMaxZ) continue;
+        if (segmentIntersectsOrientedBox(prevX, prevZ, p.x, p.z, tr, obs.width * 0.52, obs.depth * 0.55)) {
           p.alive = false;
           obs.hitFlash = 0.1;
           if (obs.destructible) {
@@ -578,18 +644,18 @@ export class GameSimulation {
       }
       if (!p.alive) continue;
 
-      for (const enemy of this.state.enemies) {
+      for (const { enemy, tr } of activeEnemies) {
         if (enemy.dead) continue;
         const eRad = enemy.radius + 0.32;
-        if (enemy.z + eRad < segMinZ || enemy.z - eRad > segMaxZ) continue;
-        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, enemy.x, enemy.z, eRad)) {
+        if (tr.z + eRad + 1.0 < segMinZ || tr.z - eRad - 1.0 > segMaxZ) continue;
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, tr.x, tr.z, eRad)) {
           this.damageEnemy(enemy, p.damage);
           if (p.splashRadius > 0) {
-            for (const other of this.state.enemies) {
-              if (other !== enemy && !other.dead) {
-                const d = Math.hypot(other.x - enemy.x, other.z - enemy.z);
+            for (const other of activeEnemies) {
+              if (other.enemy !== enemy && !other.enemy.dead) {
+                const d = Math.hypot(other.tr.x - tr.x, other.tr.z - tr.z);
                 if (d <= p.splashRadius) {
-                  this.damageEnemy(other, p.damage * 0.65);
+                  this.damageEnemy(other.enemy, p.damage * 0.65);
                 }
               }
             }
@@ -1007,9 +1073,14 @@ export class GameSimulation {
               enemy.slamCooldown = Math.max(1.35, 2.25 - (this.state.stage - 1) * 0.1);
               const burstCount = this.state.stage >= 5 ? 3 : 2;
               const boltSpeed = 20.5 + this.state.stage * 0.55;
-              const dx = enemy.slamTargetX - enemy.x;
-              const dz = Math.max(3, this.state.squadZ - enemy.z);
+              const cp = this.state.curveProfile;
+              const originW = sampleBridgeTransform(enemy.x, 1.35, enemy.z + enemy.radius * 0.6, cp);
+              const destW = sampleBridgeTransform(enemy.slamTargetX, 0.9, this.state.squadZ, cp);
+              const dx = destW.x - originW.x;
+              const dz = destW.z - originW.z;
               const dist = Math.max(1, Math.hypot(dx, dz));
+              const ux = dx / dist;
+              const uz = dz / dist;
               for (let b = 0; b < burstCount; b++) {
                 if (activeHostileOrbs >= MAX_HOSTILE_PROJECTILES || this.state.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
                   break;
@@ -1017,11 +1088,11 @@ export class GameSimulation {
                 const fanOffset = (b - (burstCount - 1) * 0.5) * 0.85;
                 this.state.projectiles.push({
                   id: `el_${this.nextId++}`,
-                  x: enemy.x,
-                  y: 1.35,
-                  z: enemy.z + enemy.radius + 0.45 + b * 0.45,
-                  vx: (dx / dist) * boltSpeed + fanOffset * 1.1,
-                  vz: Math.max(14, (dz / dist) * boltSpeed),
+                  x: originW.x + ux * (b * 0.45),
+                  y: originW.y,
+                  z: originW.z + uz * (b * 0.45),
+                  vx: ux * boltSpeed + -uz * fanOffset * 1.1,
+                  vz: uz * boltSpeed + ux * fanOffset * 1.1,
                   damage: 1,
                   splashRadius: 0,
                   style: 'enemy_laser',
@@ -1117,17 +1188,20 @@ export class GameSimulation {
           activeHostileOrbs < MAX_HOSTILE_PROJECTILES &&
           this.state.projectiles.length < MAX_ACTIVE_PROJECTILES
         ) {
+          const cp = this.state.curveProfile;
           if (enemy.kind === 'drone') {
             const flightTime = 0.86;
             const aimX = Math.max(-4.0, Math.min(4.2, this.state.squadX));
             const aimZ = Math.min(enemy.z + 1, this.state.squadZ - 2.6);
+            const originW = sampleBridgeTransform(enemy.x, 2.55, enemy.z, cp);
+            const destW = sampleBridgeTransform(aimX, 0, aimZ, cp);
             this.state.projectiles.push({
               id: `em_${this.nextId++}`,
-              x: enemy.x,
+              x: originW.x,
               y: 2.55,
-              z: enemy.z,
-              vx: (aimX - enemy.x) / flightTime,
-              vz: (aimZ - enemy.z) / flightTime,
+              z: originW.z,
+              vx: (destW.x - originW.x) / flightTime,
+              vz: (destW.z - originW.z) / flightTime,
               damage: 1 + Math.floor((this.state.stage - 1) / 4),
               splashRadius: 1.65,
               style: 'enemy_mortar',
@@ -1136,16 +1210,21 @@ export class GameSimulation {
               life: flightTime,
               startY: 2.55,
               totalLife: flightTime,
-              targetX: aimX,
-              targetZ: aimZ,
+              targetX: destW.x,
+              targetZ: destW.z,
+              impactLocalX: aimX,
+              impactLocalZ: aimZ,
             });
             activeHostileOrbs++;
             enemy.attackCooldown = Math.max(1.45, 2.55 - (this.state.stage - 1) * 0.14);
             enemy.hitFlash = Math.max(enemy.hitFlash, 0.1);
             this.events.push({ type: 'enemy_attack', x: enemy.x, z: enemy.z });
           } else {
-            const dx = this.state.squadX - enemy.x;
-            const dz = this.state.squadZ - enemy.z;
+            const originY = enemy.kind === 'boss' ? 2.2 : 1.05;
+            const originW = sampleBridgeTransform(enemy.x, originY, enemy.z + enemy.radius + 0.35, cp);
+            const destW = sampleBridgeTransform(this.state.squadX, originY, this.state.squadZ, cp);
+            const dx = destW.x - originW.x;
+            const dz = destW.z - originW.z;
             const dist = Math.max(1, Math.hypot(dx, dz));
             const orbSpeed =
               enemy.kind === 'boss'
@@ -1156,11 +1235,11 @@ export class GameSimulation {
 
             this.state.projectiles.push({
               id: `ep_${this.nextId++}`,
-              x: enemy.x,
-              y: enemy.kind === 'boss' ? 2.2 : 1.05,
-              z: enemy.z + enemy.radius + 0.35,
-              vx: (dx / dist) * orbSpeed * 0.72,
-              vz: Math.max(8, (dz / dist) * orbSpeed),
+              x: originW.x,
+              y: originY,
+              z: originW.z,
+              vx: (dx / dist) * orbSpeed,
+              vz: (dz / dist) * orbSpeed,
               damage: enemy.kind === 'boss' ? 2 : 1,
               splashRadius: 0,
               style: 'enemy_orb',

@@ -3035,9 +3035,8 @@ export class BridgeRenderer3D {
       if (!p.alive || p.style !== 'enemy_mortar' || p.targetX === undefined || p.targetZ === undefined) continue;
       const tg = this.bossTelegraphPool[activeIdx++];
       if (!tg) break;
-      const tr = sampleBridgeTransform(p.targetX, 0.06, p.targetZ, cp);
       tg.visible = true;
-      tg.position.set(tr.x, tr.y, tr.z);
+      tg.position.set(p.targetX, 0.06, p.targetZ);
       tg.scale.setScalar(0.62);
       const progress = p.totalLife && p.totalLife > 0 ? 1 - Math.max(0, p.life) / p.totalLife : 0.5;
       const inner = tg.children[1] as THREE.Mesh;
@@ -3054,7 +3053,6 @@ export class BridgeRenderer3D {
 
   private updateProjectilesVisuals(state: Readonly<SimulationState>): void {
     const d = this.tempDummy;
-    const cp = state.curveProfile;
     let goldCount = 0;
     let cyanCount = 0;
     let shellCount = 0;
@@ -3066,50 +3064,50 @@ export class BridgeRenderer3D {
     for (let i = 0; i < state.projectiles.length; i++) {
       const p = state.projectiles[i]!;
       if (!p.alive) continue;
-      const tr = sampleBridgeTransform(p.x, p.y, p.z, cp);
-      d.position.set(tr.x, tr.y, tr.z);
+      d.position.set(p.x, p.y, p.z);
+      const yaw = Math.atan2(p.vx, p.vz);
 
       if (p.style === 'enemy_orb') {
         if (orbCount >= 32) continue;
         const pulse = 2.3 + Math.sin(state.elapsed * 22 + i) * 0.35;
-        d.rotation.set(0, tr.headingRad, 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(pulse, pulse, pulse * 0.85);
         d.updateMatrix();
         this.bulletEnemyOrbInst.setMatrixAt(orbCount++, d.matrix);
       } else if (p.style === 'enemy_laser') {
         if (laserCount >= 32) continue;
-        d.rotation.set(0, tr.headingRad + Math.atan2(p.vx, Math.max(1, p.vz)), 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(0.85, 0.85, 3.6);
         d.updateMatrix();
         this.bulletEnemyLaserInst.setMatrixAt(laserCount++, d.matrix);
       } else if (p.style === 'enemy_mortar') {
         if (mortarCount >= 24) continue;
         const pulse = 2.25 + Math.sin(state.elapsed * 18 + i) * 0.35;
-        d.rotation.set(state.elapsed * 6, tr.headingRad, 0);
+        d.rotation.set(state.elapsed * 6, yaw, 0);
         d.scale.set(pulse, pulse, pulse * 0.72);
         d.updateMatrix();
         this.bulletEnemyMortarInst.setMatrixAt(mortarCount++, d.matrix);
       } else if (p.style === 'gold') {
         if (goldCount >= 195) continue;
-        d.rotation.set(0, tr.headingRad, 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(0.95, 0.95, 1.85);
         d.updateMatrix();
         this.bulletGoldInst.setMatrixAt(goldCount++, d.matrix);
       } else if (p.style === 'shell') {
         if (shellCount >= 24) continue;
-        d.rotation.set(0, tr.headingRad, 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(1.9, 1.9, 2.5);
         d.updateMatrix();
         this.bulletShellInst.setMatrixAt(shellCount++, d.matrix);
       } else if (p.style === 'drone') {
         if (droneCount >= 48) continue;
-        d.rotation.set(0, tr.headingRad, 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(1.25, 1.25, 2.6);
         d.updateMatrix();
         this.bulletDroneInst.setMatrixAt(droneCount++, d.matrix);
       } else {
         if (cyanCount >= 195) continue;
-        d.rotation.set(0, tr.headingRad, 0);
+        d.rotation.set(0, yaw, 0);
         d.scale.set(p.style === 'heavy' ? 1.2 : 0.95, 0.95, 2.4);
         d.updateMatrix();
         this.bulletCyanInst.setMatrixAt(cyanCount++, d.matrix);
@@ -3243,15 +3241,20 @@ export class BridgeRenderer3D {
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, w, h);
 
-    const project = (wx: number, wz: number): { sx: number; sy: number; sc: number } | null => {
-      const tr = sampleBridgeTransform(wx, 0, wz, cp);
-      const dz = tr.z - state.squadZ;
+    const projectWorld = (wx: number, wz: number): { sx: number; sy: number; sc: number } | null => {
+      const dz = wz - state.squadZ;
       const depth = -dz + 8;
       if (depth <= 1.2 || depth > 120) return null;
       const sc = 9.5 / depth;
-      const sx = w * 0.5 + (tr.x - camCenter.x - (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.25) * sc * Math.min(w, h) * 0.085;
+      const sx =
+        w * 0.5 + (wx - camCenter.x - (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.25) * sc * Math.min(w, h) * 0.085;
       const sy = h * 0.14 + (h * 0.72) * (1 / (1 + (depth - 8) * 0.075));
       return { sx, sy, sc };
+    };
+
+    const project = (lx: number, lz: number): { sx: number; sy: number; sc: number } | null => {
+      const tr = sampleBridgeTransform(lx, 0, lz, cp);
+      return projectWorld(tr.x, tr.z);
     };
 
     const topL = project(BRIDGE_MIN_X, state.squadZ - 95);
@@ -3291,7 +3294,7 @@ export class BridgeRenderer3D {
 
     for (const proj of state.projectiles) {
       if (!proj.alive) continue;
-      const p = project(proj.x, proj.z);
+      const p = projectWorld(proj.x, proj.z);
       if (!p) continue;
       ctx.fillStyle = proj.hostile ? '#ff3050' : '#4bf4ff';
       const r = (proj.hostile ? 8 : 5) * p.sc;
