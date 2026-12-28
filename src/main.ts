@@ -22,6 +22,7 @@ declare global {
       stage: number;
       environment: string;
       pathLayout: string;
+      curveProfile: string;
       forwardSpeed: number;
       score: number;
       coins: number;
@@ -149,7 +150,12 @@ async function bootstrap(): Promise<void> {
           effect,
           STAGE_TRANSITION_DURATION_S * 1000
         );
-        renderer.triggerStageTransition(nextState.environment, nextState.squadX, nextState.squadZ);
+        renderer.triggerStageTransition(
+          nextState.environment,
+          nextState.squadX,
+          nextState.squadZ,
+          nextState.curveProfile
+        );
         audio.playStageTransition(nextState.stage);
         triggerHaptic(35);
       },
@@ -292,6 +298,7 @@ async function bootstrap(): Promise<void> {
       stage: s.stage,
       environment: s.environment,
       pathLayout: s.pathLayout,
+      curveProfile: s.curveProfile,
       forwardSpeed: s.forwardSpeed,
       score: s.score,
       coins: saveData.coins + (s.phase === 'playing' || s.phase === 'paused' ? s.coinsEarned - creditedRunCoins : 0),

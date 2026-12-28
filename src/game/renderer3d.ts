@@ -1,15 +1,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { CURVE_BRIDGE_CENTER_X, sampleBridgeTransform } from './bridgeCurve';
 import { computeResponsiveCameraMetrics, type ViewportMetrics } from './cameraMath';
 import { BRIDGE_MAX_X, BRIDGE_MIN_X } from './levels';
 import type {
   BarrelEntity,
+  BridgeCurveProfile,
   EnemyEntity,
   EnemyKind,
   GateEntity,
   MathGateEntity,
   ObstacleEntity,
   PedestalEntity,
+  ProjectileEntity,
   SimulationState,
   StageEnvironment,
   TileEntity,
@@ -47,6 +50,118 @@ function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
     if (g !== merged) g.dispose();
   }
   return merged;
+}
+
+function pushQuad(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number
+): void {
+  pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+  for (let i = 0; i < 6; i++) norm.push(nx, ny, nz);
+  uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+}
+
+/** Builds a smooth flat curved ribbon along sampleBridgeTransform(centerXLocal +/- width/2). */
+function createCurvedStripGeometry(
+  zStart: number,
+  zEnd: number,
+  centerXLocal: number,
+  width: number,
+  y: number,
+  step: number,
+  profile: BridgeCurveProfile,
+  uvRepeatPerMeter: number
+): THREE.BufferGeometry {
+  const halfW = width * 0.5;
+  const totalLen = Math.max(step, Math.abs(zStart - zEnd));
+  const segs = Math.max(2, Math.ceil(totalLen / step));
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+
+  for (let i = 0; i < segs; i++) {
+    const z0 = zStart - (totalLen * i) / segs;
+    const z1 = zStart - (totalLen * (i + 1)) / segs;
+    const l0 = sampleBridgeTransform(centerXLocal - halfW, y, z0, profile);
+    const r0 = sampleBridgeTransform(centerXLocal + halfW, y, z0, profile);
+    const l1 = sampleBridgeTransform(centerXLocal - halfW, y, z1, profile);
+    const r1 = sampleBridgeTransform(centerXLocal + halfW, y, z1, profile);
+    const v0 = (zStart - z0) * uvRepeatPerMeter;
+    const v1 = (zStart - z1) * uvRepeatPerMeter;
+    pushQuad(pos, norm, uv, l0.x, l0.y, l0.z, r0.x, r0.y, r0.z, r1.x, r1.y, r1.z, l1.x, l1.y, l1.z, 0, 1, 0, 0, v0, 1, v1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return geo;
+}
+
+/** Builds a smooth extruded 3D beam (top + left + right walls) following the curved bridge spline. */
+function createCurvedBeamGeometry(
+  zStart: number,
+  zEnd: number,
+  centerXLocal: number,
+  width: number,
+  yBot: number,
+  yTop: number,
+  step: number,
+  profile: BridgeCurveProfile
+): THREE.BufferGeometry {
+  const halfW = width * 0.5;
+  const totalLen = Math.max(step, Math.abs(zStart - zEnd));
+  const segs = Math.max(2, Math.ceil(totalLen / step));
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+
+  for (let i = 0; i < segs; i++) {
+    const z0 = zStart - (totalLen * i) / segs;
+    const z1 = zStart - (totalLen * (i + 1)) / segs;
+    const l0 = sampleBridgeTransform(centerXLocal - halfW, yTop, z0, profile);
+    const r0 = sampleBridgeTransform(centerXLocal + halfW, yTop, z0, profile);
+    const l1 = sampleBridgeTransform(centerXLocal - halfW, yTop, z1, profile);
+    const r1 = sampleBridgeTransform(centerXLocal + halfW, yTop, z1, profile);
+
+    const n0x = Math.cos(l0.headingRad);
+    const n0z = -Math.sin(l0.headingRad);
+    const v0 = i / segs;
+    const v1 = (i + 1) / segs;
+
+    // Top face (+Y)
+    pushQuad(pos, norm, uv, l0.x, yTop, l0.z, r0.x, yTop, r0.z, r1.x, yTop, r1.z, l1.x, yTop, l1.z, 0, 1, 0, 0, v0, 1, v1);
+    // Right wall (+normal)
+    pushQuad(pos, norm, uv, r0.x, yBot, r0.z, r1.x, yBot, r1.z, r1.x, yTop, r1.z, r0.x, yTop, r0.z, n0x, 0, n0z, 0, v0, 1, v1);
+    // Left wall (-normal)
+    pushQuad(pos, norm, uv, l0.x, yBot, l0.z, l1.x, yTop, l1.z, l1.x, yBot, l1.z, l0.x, yTop, l0.z, -n0x, 0, -n0z, 0, v0, 1, v1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return geo;
 }
 
 function createFloorPatternTexture(env: StageEnvironment): THREE.CanvasTexture {
@@ -628,6 +743,7 @@ export class BridgeRenderer3D {
   private miniTankRig: THREE.Group;
   private droneRig: THREE.Group;
   private bossTelegraphPool: THREE.Group[] = [];
+  private turretLaserPool: THREE.Mesh[] = [];
 
   private soldierBodyInst!: THREE.InstancedMesh;
   private soldierLeftLegInst!: THREE.InstancedMesh;
@@ -649,6 +765,8 @@ export class BridgeRenderer3D {
   private bulletShellInst!: THREE.InstancedMesh;
   private bulletDroneInst!: THREE.InstancedMesh;
   private bulletEnemyOrbInst!: THREE.InstancedMesh;
+  private bulletEnemyLaserInst!: THREE.InstancedMesh;
+  private bulletEnemyMortarInst!: THREE.InstancedMesh;
 
   private tileInstMeshes = new Map<string, THREE.InstancedMesh>();
   private readonly tileGroups = new Map<string, TileEntity[]>();
@@ -687,6 +805,7 @@ export class BridgeRenderer3D {
   private enemyRigs = new Map<string, EnemyRig>();
 
   private activeStageKey = '';
+  private activeCurveProfile: BridgeCurveProfile = 'ocean_s_bend';
   private webglAvailable = false;
   private lastRenderTime = performance.now();
   private transitionTimer = 0;
@@ -721,6 +840,13 @@ export class BridgeRenderer3D {
   private readonly bulletShellMat = new THREE.MeshBasicMaterial({ color: 0x62ccff });
   private readonly bulletDroneMat = new THREE.MeshBasicMaterial({ color: 0x9bff78 });
   private readonly bulletEnemyOrbMat = new THREE.MeshBasicMaterial({ color: 0xff3050 });
+  private readonly bulletEnemyLaserMat = new THREE.MeshBasicMaterial({ color: 0xff2677 });
+  private readonly bulletEnemyMortarMat = new THREE.MeshBasicMaterial({ color: 0xff7b1c });
+  private readonly turretLaserBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xff2266,
+    transparent: true,
+    opacity: 0.72,
+  });
   private readonly sharedMaterials = new Set<THREE.Material>([
     this.shadowMat,
     this.vertexLambertMat,
@@ -739,6 +865,9 @@ export class BridgeRenderer3D {
     this.bulletShellMat,
     this.bulletDroneMat,
     this.bulletEnemyOrbMat,
+    this.bulletEnemyLaserMat,
+    this.bulletEnemyMortarMat,
+    this.turretLaserBeamMat,
   ]);
 
   private readonly tileTextures: Record<string, THREE.CanvasTexture> = {};
@@ -753,12 +882,15 @@ export class BridgeRenderer3D {
       grunt: this.createEnemyGeometrySet('grunt'),
       brute: this.createEnemyGeometrySet('brute'),
       boss: this.createEnemyGeometrySet('boss'),
+      bomber: this.createEnemyGeometrySet('bomber'),
+      turret: this.createEnemyGeometrySet('turret'),
+      drone: this.createEnemyGeometrySet('drone'),
     };
     this.sharedGeometries.add(this.tileGeo);
     Object.values(this.soldierGeos).forEach((g) => {
       if (g instanceof THREE.BufferGeometry) this.sharedGeometries.add(g);
     });
-    (['grunt', 'brute', 'boss'] as const).forEach((kind) => {
+    (['grunt', 'brute', 'boss', 'bomber', 'turret', 'drone'] as const).forEach((kind) => {
       Object.values(this.enemyGeoCache[kind]).forEach((g) => {
         if (g instanceof THREE.BufferGeometry) this.sharedGeometries.add(g);
       });
@@ -843,7 +975,7 @@ export class BridgeRenderer3D {
     this.celestialGroup.add(this.celestialDisc, this.celestialRing);
     this.scene.add(this.celestialGroup);
 
-    const floorGeo = new THREE.PlaneGeometry(360, 440);
+    const floorGeo = new THREE.PlaneGeometry(480, 480);
     this.floorMat = new THREE.MeshLambertMaterial({
       map: this.floorTex,
       color: ENV_PALETTES.ocean_bridge.floorColor,
@@ -961,7 +1093,8 @@ export class BridgeRenderer3D {
       }
     }
 
-    const stageKey = `${state.stage}:${state.environment}:${state.pathLayout}`;
+    const stageKey = `${state.stage}:${state.environment}:${state.pathLayout}:${state.curveProfile}`;
+    this.activeCurveProfile = state.curveProfile;
     if (this.activeStageKey !== stageKey) {
       this.rebuildStageScene(state, stageKey);
     }
@@ -981,12 +1114,19 @@ export class BridgeRenderer3D {
 
     this.updateCamera(state);
     this.skyDomeMesh.position.copy(this.camera.position);
-    this.celestialGroup.position.set(this.camera.position.x * 0.65, 29, state.squadZ - 172);
+    const skyLook = sampleBridgeTransform(
+      CURVE_BRIDGE_CENTER_X + (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.24,
+      0.35,
+      state.squadZ + this.metrics.lookAheadZ,
+      state.curveProfile
+    );
+    const viewDx = skyLook.x - this.camera.position.x;
+    this.celestialGroup.position.set(this.camera.position.x * 0.9 + viewDx * 2.5, 29, state.squadZ - 172);
     if (this.celestialRing.visible) {
       this.celestialRing.rotation.z = state.elapsed * 0.25;
     }
 
-    this.floorMesh.position.z = state.squadZ - 75;
+    this.floorMesh.position.set(this.camera.position.x, -3.4, state.squadZ - 75);
     const scrollSpeed =
       state.environment === 'cyber_skyway' || state.environment === 'void_citadel' ? 0.3 : 0.14;
     this.floorTex.offset.y -= frameDt * scrollSpeed;
@@ -1000,7 +1140,7 @@ export class BridgeRenderer3D {
     this.updatePedestalsVisuals(state.pedestals, state.elapsed, state.squadZ);
     this.updateObstaclesVisuals(state.obstacles, state.elapsed, state.squadZ);
     this.updateEnemiesVisuals(state.enemies, state.squadX, state.squadZ);
-    this.updateBossTelegraphs(state.enemies);
+    this.updateBossTelegraphs(state.enemies, state.projectiles, state.squadZ);
     this.updateProjectilesVisuals(state);
     this.updatePopupsVisuals(state);
     this.updateShockwavesVisuals(state);
@@ -1012,7 +1152,15 @@ export class BridgeRenderer3D {
     }
   }
 
-  public triggerStageTransition(env: StageEnvironment, squadX: number, squadZ: number): void {
+  public triggerStageTransition(
+    env: StageEnvironment,
+    squadX: number,
+    squadZ: number,
+    curveProfile?: BridgeCurveProfile
+  ): void {
+    if (curveProfile) {
+      this.activeCurveProfile = curveProfile;
+    }
     const colorMap: Record<StageEnvironment, number> = {
       ocean_bridge: 0x4de6ff,
       desert_canyon: 0xffc857,
@@ -1031,12 +1179,13 @@ export class BridgeRenderer3D {
   }
 
   public spawnBurst(x: number, y: number, z: number, colorHex: number, count = 8): void {
+    const world = sampleBridgeTransform(x, y, z, this.activeCurveProfile);
     let spawned = 0;
     for (const p of this.particlePool) {
       if (p.life > 0) continue;
       p.life = 0.42;
       p.maxLife = 0.42;
-      p.mesh.position.set(x, y, z);
+      p.mesh.position.set(world.x, world.y, world.z);
       p.vx = (Math.random() - 0.5) * 6.5;
       p.vy = 2.5 + Math.random() * 4.5;
       p.vz = (Math.random() - 0.5) * 6.5;
@@ -1154,6 +1303,8 @@ export class BridgeRenderer3D {
     this.bulletShellInst = makeBulletInst(this.bulletShellMat, 24);
     this.bulletDroneInst = makeBulletInst(this.bulletDroneMat, 48);
     this.bulletEnemyOrbInst = makeBulletInst(this.bulletEnemyOrbMat, 32);
+    this.bulletEnemyLaserInst = makeBulletInst(this.bulletEnemyLaserMat, 32);
+    this.bulletEnemyMortarInst = makeBulletInst(this.bulletEnemyMortarMat, 24);
 
     for (let i = 0; i < 28; i++) {
       const canvas = document.createElement('canvas');
@@ -1196,7 +1347,9 @@ export class BridgeRenderer3D {
 
     const outerTeleGeo = new THREE.RingGeometry(2.6, 2.9, 32);
     const innerTeleGeo = new THREE.CircleGeometry(2.75, 24);
-    for (let i = 0; i < 3; i++) {
+    this.sharedGeometries.add(outerTeleGeo);
+    this.sharedGeometries.add(innerTeleGeo);
+    for (let i = 0; i < 12; i++) {
       const tg = new THREE.Group();
       const outer = new THREE.Mesh(
         outerTeleGeo,
@@ -1212,6 +1365,16 @@ export class BridgeRenderer3D {
       tg.visible = false;
       this.dynamicRoot.add(tg);
       this.bossTelegraphPool.push(tg);
+    }
+
+    const laserBeamGeo = new THREE.BoxGeometry(0.11, 0.08, 1);
+    laserBeamGeo.translate(0, 0, 0.5);
+    this.sharedGeometries.add(laserBeamGeo);
+    for (let i = 0; i < 4; i++) {
+      const beam = new THREE.Mesh(laserBeamGeo, this.turretLaserBeamMat);
+      beam.visible = false;
+      this.dynamicRoot.add(beam);
+      this.turretLaserPool.push(beam);
     }
 
     const shardGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
@@ -1317,54 +1480,49 @@ export class BridgeRenderer3D {
   private rebuildStageScene(state: Readonly<SimulationState>, stageKey: string): void {
     this.clearStageMeshes();
     this.activeStageKey = stageKey;
+    this.activeCurveProfile = state.curveProfile;
     this.applyEnvironmentPalette(state.environment);
 
+    const cp = state.curveProfile;
     const pal = ENV_PALETTES[state.environment];
-    const totalLen = state.stageLength + 54;
+    const zStart = 12;
+    const zEnd = -(state.stageLength + 42);
     const bridgeCenterX = (BRIDGE_MIN_X + BRIDGE_MAX_X) / 2;
     const bridgeWidth = BRIDGE_MAX_X - BRIDGE_MIN_X;
 
-    // Base structural deck (fast Lambert shading on huge structural planes)
-    const deckGeo = new THREE.BoxGeometry(bridgeWidth + 0.9, 1.3, totalLen);
+    // Continuous curved 3D structural deck
+    const deckGeo = createCurvedBeamGeometry(zStart, zEnd, bridgeCenterX, bridgeWidth + 0.9, -1.31, -0.01, 2.0, cp);
     const deckMat = new THREE.MeshLambertMaterial({ color: pal.deckColor });
-    const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.set(bridgeCenterX, -0.66, -totalLen / 2 + 12);
-    this.stageRoot.add(deck);
+    this.stageRoot.add(new THREE.Mesh(deckGeo, deckMat));
 
-    // Full-width road surface beneath layout tracks (repeat scaled to bridge length)
-    this.roadTex.repeat.set(1, Math.max(34, Math.round(totalLen / 8.2)));
-    const roadGeo = new THREE.PlaneGeometry(bridgeWidth, totalLen);
+    // Continuous curved road surface with seamless curved lane markings
+    this.roadTex.repeat.set(1, 1);
+    const roadGeo = createCurvedStripGeometry(zStart, zEnd, bridgeCenterX, bridgeWidth, 0.014, 2.0, cp, 1 / 8.2);
     const roadMat = new THREE.MeshLambertMaterial({ map: this.roadTex });
-    const roadPlane = new THREE.Mesh(roadGeo, roadMat);
-    roadPlane.rotation.x = -Math.PI / 2;
-    roadPlane.position.set(bridgeCenterX, 0.014, -totalLen / 2 + 12);
-    this.stageRoot.add(roadPlane);
+    this.stageRoot.add(new THREE.Mesh(roadGeo, roadMat));
 
-    // Dynamic layout track segments with crisp glowing neon trim rails
+    // Merged curved layout tracks & neon trim rails batched by track color (6 draw calls total)
+    const trackDeckBuckets: Record<TrackColor, THREE.BufferGeometry[]> = { blue: [], yellow: [], cyan: [] };
+    const trackTrimBuckets: Record<TrackColor, THREE.BufferGeometry[]> = { blue: [], yellow: [], cyan: [] };
     for (const seg of state.trackSegments) {
-      const segLen = Math.abs(seg.zStart - seg.zEnd);
-      const midZ = (seg.zStart + seg.zEnd) / 2;
-      const tGeo = new THREE.PlaneGeometry(1.24, segLen);
-      const tMat = new THREE.MeshLambertMaterial({
-        color: TRACK_COLORS[seg.track].deckHex,
-      });
-      const strip = new THREE.Mesh(tGeo, tMat);
-      strip.rotation.x = -Math.PI / 2;
-      strip.position.set(seg.x, 0.024, midZ);
-
-      const trimGeo = new THREE.PlaneGeometry(0.08, segLen);
-      const trimMat = new THREE.MeshBasicMaterial({ color: TRACK_COLORS[seg.track].gateHex });
-      const trimL = new THREE.Mesh(trimGeo, trimMat);
-      trimL.rotation.x = -Math.PI / 2;
-      trimL.position.set(seg.x - 0.63, 0.028, midZ);
-      const trimR = new THREE.Mesh(trimGeo, trimMat);
-      trimR.rotation.x = -Math.PI / 2;
-      trimR.position.set(seg.x + 0.63, 0.028, midZ);
-
-      this.stageRoot.add(strip, trimL, trimR);
+      trackDeckBuckets[seg.track].push(createCurvedStripGeometry(seg.zStart, seg.zEnd, seg.x, 1.24, 0.024, 2.0, cp, 0));
+      trackTrimBuckets[seg.track].push(
+        createCurvedStripGeometry(seg.zStart, seg.zEnd, seg.x - 0.63, 0.08, 0.028, 2.0, cp, 0),
+        createCurvedStripGeometry(seg.zStart, seg.zEnd, seg.x + 0.63, 0.08, 0.028, 2.0, cp, 0)
+      );
     }
+    (['blue', 'yellow', 'cyan'] as const).forEach((color) => {
+      if (trackDeckBuckets[color].length > 0) {
+        const trackMat = new THREE.MeshLambertMaterial({ color: TRACK_COLORS[color].deckHex });
+        this.stageRoot.add(new THREE.Mesh(mergeParts(trackDeckBuckets[color]), trackMat));
+      }
+      if (trackTrimBuckets[color].length > 0) {
+        const trimMat = new THREE.MeshBasicMaterial({ color: TRACK_COLORS[color].gateHex });
+        this.stageRoot.add(new THREE.Mesh(mergeParts(trackTrimBuckets[color]), trimMat));
+      }
+    });
 
-    // Batched support piers / pillars
+    // Batched support piers aligned along the curvy bridge spline
     const pierGeo = new THREE.BoxGeometry(bridgeWidth + 0.2, 5.0, 2.2);
     const pierMat = new THREE.MeshLambertMaterial({ color: pal.deckColor });
     const pierZs: number[] = [];
@@ -1372,16 +1530,19 @@ export class BridgeRenderer3D {
     const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, pierZs.length);
     const dummy = new THREE.Object3D();
     pierZs.forEach((z, idx) => {
-      dummy.position.set(bridgeCenterX, -3.5, z);
+      const tr = sampleBridgeTransform(bridgeCenterX, -3.5, z, cp);
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(0, tr.headingRad, 0);
+      dummy.scale.setScalar(1);
       dummy.updateMatrix();
       pierInst.setMatrixAt(idx, dummy.matrix);
     });
     this.stageRoot.add(pierInst);
 
-    // Environment-specific off-track 3D scenery (volcanic spires, cyber light towers, or arctic icebergs!)
-    this.buildEnvironmentScenery(state.environment, state.stageLength, pal.towerColor);
+    // Environment-specific off-track 3D scenery following the curved bridge borders
+    this.buildEnvironmentScenery(state.environment, state.stageLength, pal.towerColor, cp);
 
-    // Guardrails & batched posts
+    // Continuous curved curbs & guardrails (merged into 2 draw calls)
     const railMat = new THREE.MeshLambertMaterial({
       color: pal.railColor,
       emissive:
@@ -1391,36 +1552,36 @@ export class BridgeRenderer3D {
             ? 0x4a1070
             : 0x000000,
     });
-    const topRailGeo = new THREE.BoxGeometry(0.24, 0.16, totalLen);
-    const midRailGeo = new THREE.BoxGeometry(0.18, 0.12, totalLen);
-    const curbGeo = new THREE.BoxGeometry(0.42, 0.34, totalLen);
+    const sideXs = [BRIDGE_MIN_X - 0.22, BRIDGE_MAX_X + 0.22];
+    const curbParts = sideXs.map((sx) => createCurvedBeamGeometry(zStart, zEnd, sx, 0.42, 0, 0.34, 2.0, cp));
+    const railParts = sideXs.flatMap((sx) => [
+      createCurvedBeamGeometry(zStart, zEnd, sx, 0.24, 0.88, 1.04, 2.0, cp),
+      createCurvedBeamGeometry(zStart, zEnd, sx, 0.18, 0.52, 0.64, 2.0, cp),
+    ]);
+    this.stageRoot.add(
+      new THREE.Mesh(mergeParts(curbParts), deckMat),
+      new THREE.Mesh(mergeParts(railParts), railMat)
+    );
 
-    for (const sideX of [BRIDGE_MIN_X - 0.22, BRIDGE_MAX_X + 0.22]) {
-      const curb = new THREE.Mesh(curbGeo, deckMat);
-      curb.position.set(sideX, 0.17, -totalLen / 2 + 12);
-      const topRail = new THREE.Mesh(topRailGeo, railMat);
-      topRail.position.set(sideX, 0.96, -totalLen / 2 + 12);
-      const midRail = new THREE.Mesh(midRailGeo, railMat);
-      midRail.position.set(sideX, 0.58, -totalLen / 2 + 12);
-      this.stageRoot.add(curb, topRail, midRail);
-    }
-
+    // Batched guardrail posts along both curved edges
     const postGeo = new THREE.BoxGeometry(0.26, 1.05, 0.26);
     const postZs: number[] = [];
     for (let z = 6; z > -(state.stageLength + 20); z -= 7.5) postZs.push(z);
     const postInst = new THREE.InstancedMesh(postGeo, railMat, postZs.length * 2);
     let postIdx = 0;
     for (const z of postZs) {
-      dummy.position.set(BRIDGE_MIN_X - 0.22, 0.52, z);
-      dummy.updateMatrix();
-      postInst.setMatrixAt(postIdx++, dummy.matrix);
-      dummy.position.set(BRIDGE_MAX_X + 0.22, 0.52, z);
-      dummy.updateMatrix();
-      postInst.setMatrixAt(postIdx++, dummy.matrix);
+      for (const sx of sideXs) {
+        const tr = sampleBridgeTransform(sx, 0.52, z, cp);
+        dummy.position.set(tr.x, tr.y, tr.z);
+        dummy.rotation.set(0, tr.headingRad, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(postIdx++, dummy.matrix);
+      }
     }
     this.stageRoot.add(postInst);
 
-    // Overhead bridge/skyway arches with merged beams & angled suspension stay cables
+    // Overhead curved arches & stay cables oriented perpendicularly to the spline
     const towerMat = new THREE.MeshLambertMaterial({
       color: pal.towerColor,
       emissive:
@@ -1431,39 +1592,50 @@ export class BridgeRenderer3D {
             : 0x000000,
     });
     const cableMat = new THREE.MeshBasicMaterial({ color: pal.railColor });
+    const halfSpan = bridgeWidth * 0.5 + 0.6;
     for (let tz = -72; tz > -(state.stageLength - 22); tz -= 82) {
+      const tr = sampleBridgeTransform(bridgeCenterX, 0, tz, cp);
       const legL = new THREE.BoxGeometry(0.68, 9.4, 0.78);
-      legL.translate(BRIDGE_MIN_X - 0.4, 4.5, tz);
+      legL.translate(-halfSpan, 4.5, 0);
       const legR = new THREE.BoxGeometry(0.68, 9.4, 0.78);
-      legR.translate(BRIDGE_MAX_X + 0.4, 4.5, tz);
+      legR.translate(halfSpan, 4.5, 0);
       const beam = new THREE.BoxGeometry(bridgeWidth + 1.6, 0.75, 0.78);
-      beam.translate(bridgeCenterX, 8.9, tz);
-      this.stageRoot.add(new THREE.Mesh(mergeParts([legL, legR, beam]), towerMat));
+      beam.translate(0, 8.9, 0);
+      const archMesh = new THREE.Mesh(mergeParts([legL, legR, beam]), towerMat);
+      archMesh.position.set(tr.x, 0, tr.z);
+      archMesh.rotation.y = tr.headingRad;
 
       const cableParts: THREE.BufferGeometry[] = [];
       for (const cableZDir of [-1, 1]) {
         const cabL = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
         cabL.rotateX(cableZDir * 0.85);
-        cabL.translate(BRIDGE_MIN_X - 0.3, 4.6, tz + cableZDir * 5.2);
+        cabL.translate(-(halfSpan - 0.1), 4.6, cableZDir * 5.2);
         const cabR = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
         cabR.rotateX(cableZDir * 0.85);
-        cabR.translate(BRIDGE_MAX_X + 0.3, 4.6, tz + cableZDir * 5.2);
+        cabR.translate(halfSpan - 0.1, 4.6, cableZDir * 5.2);
         cableParts.push(cabL, cabR);
       }
-      this.stageRoot.add(new THREE.Mesh(mergeParts(cableParts), cableMat));
+      const cableMesh = new THREE.Mesh(mergeParts(cableParts), cableMat);
+      cableMesh.position.set(tr.x, 0, tr.z);
+      cableMesh.rotation.y = tr.headingRad;
+      this.stageRoot.add(archMesh, cableMesh);
     }
 
-    // Finish Arch & Golden Treasure Chest (merged single mesh)
+    // Finish Arch & Golden Treasure Chest aligned with curved bridge finish
+    const finTr = sampleBridgeTransform(bridgeCenterX, 0, -state.stageLength, cp);
     const goldMat = new THREE.MeshLambertMaterial({ color: 0xffc836 });
     const leftArchP = new THREE.BoxGeometry(0.9, 5.5, 0.9);
-    leftArchP.translate(bridgeCenterX - 4.3, 2.75, -state.stageLength);
+    leftArchP.translate(-4.3, 2.75, 0);
     const rightArchP = new THREE.BoxGeometry(0.9, 5.5, 0.9);
-    rightArchP.translate(bridgeCenterX + 4.3, 2.75, -state.stageLength);
+    rightArchP.translate(4.3, 2.75, 0);
     const crossBeam = new THREE.BoxGeometry(9.6, 0.95, 0.95);
-    crossBeam.translate(bridgeCenterX, 5.5, -state.stageLength);
+    crossBeam.translate(0, 5.5, 0);
     const chestBox = new THREE.BoxGeometry(2.6, 1.55, 1.7);
-    chestBox.translate(bridgeCenterX, 0.78, -state.stageLength - 2.5);
-    this.stageRoot.add(new THREE.Mesh(mergeParts([leftArchP, rightArchP, crossBeam, chestBox]), goldMat));
+    chestBox.translate(0, 0.78, -2.5);
+    const finishMesh = new THREE.Mesh(mergeParts([leftArchP, rightArchP, crossBeam, chestBox]), goldMat);
+    finishMesh.position.set(finTr.x, 0, finTr.z);
+    finishMesh.rotation.y = finTr.headingRad;
+    this.stageRoot.add(finishMesh);
 
     // Batch all tiles into <= 6 InstancedMeshes by track & bonus value
     for (const tile of state.tiles) {
@@ -1508,9 +1680,22 @@ export class BridgeRenderer3D {
     }
   }
 
-  private buildEnvironmentScenery(env: StageEnvironment, stageLength: number, baseColor: number): void {
+  private buildEnvironmentScenery(
+    env: StageEnvironment,
+    stageLength: number,
+    baseColor: number,
+    cp: BridgeCurveProfile
+  ): void {
     const count = Math.max(16, Math.round(stageLength / 18));
     const dummy = new THREE.Object3D();
+
+    const placeScenery = (localX: number, localY: number, localZ: number, rotY: number, sx: number, sy: number, sz: number): void => {
+      const tr = sampleBridgeTransform(CURVE_BRIDGE_CENTER_X + localX, localY, localZ, cp);
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(0, rotY + tr.headingRad, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+    };
 
     if (env === 'ocean_bridge') {
       const rockGeo = new THREE.CylinderGeometry(1.4, 3.2, 6.2, 7);
@@ -1523,15 +1708,10 @@ export class BridgeRenderer3D {
         const side = i % 2 === 0 ? -1 : 1;
         const x = side * (9.5 + (i % 3) * 3.2);
         const z = -15 - i * (stageLength / count);
-        dummy.position.set(x, -1.2, z);
-        dummy.rotation.y = i * 0.6;
-        dummy.scale.set(1 + (i % 2) * 0.4, 0.65 + (i % 3) * 0.25, 1);
-        dummy.updateMatrix();
+        placeScenery(x, -1.2, z, i * 0.6, 1 + (i % 2) * 0.4, 0.65 + (i % 3) * 0.25, 1);
         rocks.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, 2.2 + (i % 3) * 0.55, z);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 2.2 + (i % 3) * 0.55, z, i * 0.6, 1, 1, 1);
         beacons.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(rocks, beacons);
@@ -1550,14 +1730,10 @@ export class BridgeRenderer3D {
         const x = side * (10 + (i % 3) * 3.5);
         const z = -14 - i * (stageLength / count);
         const sy = 0.7 + (i % 3) * 0.3;
-        dummy.position.set(x, 0.5, z);
-        dummy.scale.set(1 + (i % 2) * 0.4, sy, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 0.5, z, 0, 1 + (i % 2) * 0.4, sy, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, 0.5 + 4.8 * sy, z);
-        dummy.scale.set(1 + (i % 2) * 0.4, 1, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 0.5 + 4.8 * sy, z, 0, 1 + (i % 2) * 0.4, 1, 1);
         caps.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, caps);
@@ -1573,14 +1749,10 @@ export class BridgeRenderer3D {
         const x = side * (8.5 + (i % 3) * 2.8);
         const z = -14 - i * (stageLength / count);
         const sy = 0.8 + (i % 3) * 0.35;
-        dummy.position.set(x, -0.6, z);
-        dummy.scale.set(1, sy, 1);
-        dummy.updateMatrix();
+        placeScenery(x, -0.6, z, 0, 1, sy, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, -0.6 + 2.75 * sy, z);
-        dummy.scale.set(1, 0.55, 1);
-        dummy.updateMatrix();
+        placeScenery(x, -0.6 + 2.75 * sy, z, 0, 1, 0.55, 1);
         domes.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, domes);
@@ -1595,13 +1767,10 @@ export class BridgeRenderer3D {
         const side = i % 2 === 0 ? -1 : 1;
         const x = side * 6.4;
         const z = -12 - i * (stageLength / count);
-        dummy.position.set(x, 3.0, z);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 3.0, z, 0, 1, 1, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x - side * 0.55, 8.1, z);
-        dummy.updateMatrix();
+        placeScenery(x - side * 0.55, 8.1, z, 0, 1, 1, 1);
         bulbs.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, bulbs);
@@ -1616,14 +1785,10 @@ export class BridgeRenderer3D {
         const side = i % 2 === 0 ? -1 : 1;
         const x = side * (9.5 + (i % 3) * 3.5);
         const z = -15 - i * (stageLength / count);
-        dummy.position.set(x, 1.0, z);
-        dummy.scale.set(1 + (i % 2) * 0.4, 0.8 + (i % 3) * 0.35, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 1.0, z, 0, 1 + (i % 2) * 0.4, 0.8 + (i % 3) * 0.35, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, -2.0, z);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+        placeScenery(x, -2.0, z, 0, 1, 1, 1);
         cores.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, cores);
@@ -1639,14 +1804,10 @@ export class BridgeRenderer3D {
         const x = side * (10.5 + (i % 3) * 3);
         const z = -14 - i * (stageLength / count);
         const sy = 0.7 + (i % 4) * 0.3;
-        dummy.position.set(x, 2.5, z);
-        dummy.scale.set(1, sy, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 2.5, z, 0, 1, sy, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, 2.5 + 7.8 * sy, z);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 2.5 + 7.8 * sy, z, 0, 1, 1, 1);
         crowns.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, crowns);
@@ -1662,15 +1823,10 @@ export class BridgeRenderer3D {
         const x = side * (10.5 + (i % 3) * 3);
         const z = -14 - i * (stageLength / count);
         const sy = 0.8 + (i % 3) * 0.35;
-        dummy.position.set(x, 3.0, z);
-        dummy.scale.set(1, sy, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 3.0, z, 0, 1, sy, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x, 3.6 + 7.4 * sy, z);
-        dummy.rotation.y = i * 0.8;
-        dummy.scale.set(1, 1.3, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 3.6 + 7.4 * sy, z, i * 0.8, 1, 1.3, 1);
         crystals.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, crystals);
@@ -1685,16 +1841,10 @@ export class BridgeRenderer3D {
         const side = i % 2 === 0 ? -1 : 1;
         const x = side * (10 + (i % 3) * 3.5);
         const z = -16 - i * (stageLength / count);
-        dummy.position.set(x, 0.5, z);
-        dummy.rotation.y = i * 0.7;
-        dummy.scale.set(1 + (i % 2) * 0.5, 0.7 + (i % 3) * 0.35, 1);
-        dummy.updateMatrix();
+        placeScenery(x, 0.5, z, i * 0.7, 1 + (i % 2) * 0.5, 0.7 + (i % 3) * 0.35, 1);
         inst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(x + side * 1.4, 1.4, z + 1.8);
-        dummy.rotation.y = i * 1.1;
-        dummy.scale.set(1, 0.75, 1);
-        dummy.updateMatrix();
+        placeScenery(x + side * 1.4, 1.4, z + 1.8, i * 1.1, 1, 0.75, 1);
         shards.setMatrixAt(i, dummy.matrix);
       }
       this.stageRoot.add(inst, shards);
@@ -1830,8 +1980,10 @@ export class BridgeRenderer3D {
   }
 
   private createGateVisual(gate: GateEntity): void {
+    const tr = sampleBridgeTransform(gate.x, 0, gate.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(gate.x, 0, gate.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     const frameMat = new THREE.MeshLambertMaterial({ color: 0xc2cde0 });
     const postL = new THREE.BoxGeometry(0.14, 1.7, 0.34);
@@ -1858,8 +2010,10 @@ export class BridgeRenderer3D {
   }
 
   private createMathGateVisual(mg: MathGateEntity): void {
+    const tr = sampleBridgeTransform(mg.x, 0, mg.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(mg.x, 0, mg.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     const frameMat = new THREE.MeshLambertMaterial({ color: 0xd4dfef });
     const postL = new THREE.BoxGeometry(0.14, 2.2, 0.28);
@@ -1894,8 +2048,10 @@ export class BridgeRenderer3D {
   }
 
   private createBarrelVisual(barrel: BarrelEntity): void {
+    const tr = sampleBridgeTransform(barrel.x, 0, barrel.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(barrel.x, 0, barrel.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     const drumGeo = paintPart(new THREE.CylinderGeometry(0.52, 0.52, 1.25, 10), 0xe62929);
     drumGeo.translate(0, 0.64, 0);
@@ -1913,8 +2069,10 @@ export class BridgeRenderer3D {
   }
 
   private createPedestalVisual(ped: PedestalEntity): void {
+    const tr = sampleBridgeTransform(ped.x, 0, ped.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(ped.x, 0, ped.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     const goldBaseMat = new THREE.MeshLambertMaterial({ color: 0xffc22e });
     const baseGeo = new THREE.CylinderGeometry(0.95, 1.15, 0.58, 12);
@@ -1959,8 +2117,10 @@ export class BridgeRenderer3D {
   }
 
   private createObstacleVisual(obs: ObstacleEntity): void {
+    const tr = sampleBridgeTransform(obs.x, 0, obs.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(obs.x, 0, obs.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     if (obs.kind === 'spikes') {
       const spinner = new THREE.Group();
@@ -2029,6 +2189,106 @@ export class BridgeRenderer3D {
   }
 
   private createEnemyGeometrySet(kind: EnemyKind): EnemyGeometrySet {
+    if (kind === 'bomber') {
+      const scale = 1.08;
+      const shadowGeo = new THREE.CircleGeometry(0.46 * scale, 10);
+      shadowGeo.rotateX(-Math.PI / 2);
+      shadowGeo.translate(0, 0.03, 0);
+
+      const shell = paintPart(new THREE.SphereGeometry(0.36 * scale, 10, 8), 0x252b38);
+      shell.translate(0, 0.72 * scale, 0);
+      const band = paintPart(new THREE.CylinderGeometry(0.38 * scale, 0.38 * scale, 0.14 * scale, 10), 0xff7b1c);
+      band.translate(0, 0.72 * scale, 0);
+      const visor = paintPart(new THREE.BoxGeometry(0.28 * scale, 0.08 * scale, 0.1 * scale), 0xff3824);
+      visor.translate(0, 0.82 * scale, 0.33 * scale);
+      const cap = paintPart(new THREE.CylinderGeometry(0.11 * scale, 0.14 * scale, 0.14 * scale, 8), 0x3e4756);
+      cap.translate(0, 1.12 * scale, 0);
+      const spark = paintPart(new THREE.OctahedronGeometry(0.13 * scale, 0), 0xffe14d);
+      spark.translate(0, 1.28 * scale, 0);
+
+      const clawL = paintPart(new THREE.CapsuleGeometry(0.09 * scale, 0.28 * scale, 2, 5), 0x3a4354);
+      clawL.translate(0, -0.18 * scale, 0);
+      const clawR = paintPart(new THREE.CapsuleGeometry(0.09 * scale, 0.28 * scale, 2, 5), 0x3a4354);
+      clawR.translate(0, -0.18 * scale, 0);
+
+      return {
+        shadowGeo,
+        bodyGeo: mergeParts([shell, band, visor, cap, spark]),
+        leftArmGeo: clawL,
+        rightArmGeo: clawR,
+        legGeo: new THREE.CapsuleGeometry(0.11 * scale, 0.34 * scale, 2, 5),
+      };
+    }
+
+    if (kind === 'turret') {
+      const scale = 1.15;
+      const shadowGeo = new THREE.CircleGeometry(0.68 * scale, 10);
+      shadowGeo.rotateX(-Math.PI / 2);
+      shadowGeo.translate(0, 0.03, 0);
+
+      const basePlate = paintPart(new THREE.CylinderGeometry(0.62 * scale, 0.74 * scale, 0.24 * scale, 6), 0x283142);
+      basePlate.translate(0, 0.12 * scale, 0);
+      const hazardRing = paintPart(new THREE.CylinderGeometry(0.42 * scale, 0.52 * scale, 0.28 * scale, 8), 0xf2b024);
+      hazardRing.translate(0, 0.36 * scale, 0);
+      const pylon = paintPart(new THREE.CylinderGeometry(0.28 * scale, 0.36 * scale, 0.52 * scale, 8), 0x384358);
+      pylon.translate(0, 0.72 * scale, 0);
+
+      const headBox = paintPart(new THREE.BoxGeometry(0.64 * scale, 0.42 * scale, 0.62 * scale), 0x3e4b63);
+      const barrelL = paintPart(new THREE.BoxGeometry(0.12 * scale, 0.12 * scale, 0.92 * scale), 0x1e2533);
+      barrelL.translate(-0.2 * scale, 0.02 * scale, 0.46 * scale);
+      const barrelR = paintPart(new THREE.BoxGeometry(0.12 * scale, 0.12 * scale, 0.92 * scale), 0x1e2533);
+      barrelR.translate(0.2 * scale, 0.02 * scale, 0.46 * scale);
+      const optic = paintPart(new THREE.CylinderGeometry(0.11 * scale, 0.11 * scale, 0.16 * scale, 8), 0xff226e);
+      optic.rotateX(Math.PI / 2);
+      optic.translate(0, 0.04 * scale, 0.34 * scale);
+
+      return {
+        shadowGeo,
+        bodyGeo: mergeParts([basePlate, hazardRing, pylon]),
+        leftArmGeo: new THREE.BoxGeometry(0.02, 0.02, 0.02),
+        rightArmGeo: mergeParts([headBox, barrelL, barrelR, optic]),
+        legGeo: new THREE.BoxGeometry(0.02, 0.02, 0.02),
+      };
+    }
+
+    if (kind === 'drone') {
+      const scale = 1.05;
+      const shadowGeo = new THREE.CircleGeometry(0.55 * scale, 10);
+      shadowGeo.rotateX(-Math.PI / 2);
+      shadowGeo.translate(0, 0.03, 0);
+
+      const chassis = paintPart(new THREE.BoxGeometry(0.64 * scale, 0.28 * scale, 0.92 * scale), 0x262e3d);
+      chassis.translate(0, 2.45, 0);
+      const cowl = paintPart(new THREE.BoxGeometry(0.46 * scale, 0.16 * scale, 0.68 * scale), 0xd92538);
+      cowl.translate(0, 2.64, -0.04);
+      const wingArm = paintPart(new THREE.BoxGeometry(1.38 * scale, 0.08 * scale, 0.22 * scale), 0x3e495e);
+      wingArm.translate(0, 2.52, 0);
+      const eye = paintPart(new THREE.SphereGeometry(0.13 * scale, 8, 6), 0xff2644);
+      eye.translate(0, 2.42, 0.45 * scale);
+      const pod = paintPart(new THREE.CylinderGeometry(0.16 * scale, 0.12 * scale, 0.24 * scale, 8), 0xff7b1c);
+      pod.translate(0, 2.22, 0.1);
+
+      const makeRotorGeo = (): THREE.BufferGeometry => {
+        const hub = paintPart(new THREE.CylinderGeometry(0.08 * scale, 0.08 * scale, 0.1 * scale, 6), 0xff8a24);
+        const b1 = paintPart(new THREE.BoxGeometry(0.64 * scale, 0.025 * scale, 0.09 * scale), 0x1b2230);
+        const b2 = paintPart(new THREE.BoxGeometry(0.09 * scale, 0.025 * scale, 0.64 * scale), 0x1b2230);
+        const ring = paintPart(new THREE.TorusGeometry(0.32 * scale, 0.025 * scale, 4, 12), 0xff3b4e);
+        ring.rotateX(Math.PI / 2);
+        return mergeParts([hub, b1, b2, ring]);
+      };
+
+      const stubLeg = new THREE.BoxGeometry(0.02, 0.02, 0.02);
+      stubLeg.translate(0, 2.45, 0);
+
+      return {
+        shadowGeo,
+        bodyGeo: mergeParts([chassis, cowl, wingArm, eye, pod]),
+        leftArmGeo: makeRotorGeo(),
+        rightArmGeo: makeRotorGeo(),
+        legGeo: stubLeg,
+      };
+    }
+
     const isBoss = kind === 'boss';
     const isBrute = kind === 'brute';
     const scale = isBoss ? 2.55 : isBrute ? 1.48 : 0.96;
@@ -2133,30 +2393,57 @@ export class BridgeRenderer3D {
   }
 
   private createEnemyVisual(enemy: EnemyEntity): void {
+    const tr = sampleBridgeTransform(enemy.x, 0, enemy.z, this.activeCurveProfile);
     const group = new THREE.Group();
-    group.position.set(enemy.x, 0, enemy.z);
+    group.position.set(tr.x, 0, tr.z);
+    group.rotation.y = tr.headingRad;
 
     const isBoss = enemy.kind === 'boss';
     const isBrute = enemy.kind === 'brute';
-    const scale = isBoss ? 2.55 : isBrute ? 1.48 : 0.96;
+    const isBomber = enemy.kind === 'bomber';
+    const isTurret = enemy.kind === 'turret';
+    const isDrone = enemy.kind === 'drone';
+    const scale = isBoss ? 2.55 : isBrute ? 1.48 : isTurret ? 1.15 : isBomber ? 1.08 : isDrone ? 1.05 : 0.96;
     const geos = this.enemyGeoCache[enemy.kind];
 
-    const torsoMat = isBoss ? this.mutantPantsMat : isBrute ? this.bruteArmorMat : this.gruntShirtMat;
+    const torsoMat = isBoss
+      ? this.mutantPantsMat
+      : isBrute
+        ? this.bruteArmorMat
+        : isBomber || isDrone || isTurret
+          ? this.vertexLambertMat
+          : this.gruntShirtMat;
     const pantsMat = isBoss ? this.mutantPantsMat : this.darkPantsMat;
 
     const shadow = new THREE.Mesh(geos.shadowGeo, this.shadowMat);
     const body = new THREE.Mesh(geos.bodyGeo, this.vertexLambertMat);
 
     const leftArm = new THREE.Mesh(geos.leftArmGeo, torsoMat);
-    leftArm.position.set(-0.37 * scale, 1.12 * scale, 0);
-
     const rightArm = new THREE.Mesh(geos.rightArmGeo, this.vertexLambertMat);
-    rightArm.position.set(0.37 * scale, 1.12 * scale, 0);
-
     const leftLeg = new THREE.Mesh(geos.legGeo, pantsMat);
-    leftLeg.position.set(-0.15 * scale, 0.28 * scale, 0);
     const rightLeg = new THREE.Mesh(geos.legGeo, pantsMat);
-    rightLeg.position.set(0.15 * scale, 0.28 * scale, 0);
+
+    if (isTurret) {
+      leftArm.visible = false;
+      leftLeg.visible = false;
+      rightLeg.visible = false;
+      rightArm.position.set(0, 1.05 * scale, 0);
+    } else if (isDrone) {
+      leftLeg.visible = false;
+      rightLeg.visible = false;
+      leftArm.position.set(-0.62 * scale, 2.64, 0);
+      rightArm.position.set(0.62 * scale, 2.64, 0);
+    } else if (isBomber) {
+      leftArm.position.set(-0.42 * scale, 0.72 * scale, 0);
+      rightArm.position.set(0.42 * scale, 0.72 * scale, 0);
+      leftLeg.position.set(-0.18 * scale, 0.24 * scale, 0);
+      rightLeg.position.set(0.18 * scale, 0.24 * scale, 0);
+    } else {
+      leftArm.position.set(-0.37 * scale, 1.12 * scale, 0);
+      rightArm.position.set(0.37 * scale, 1.12 * scale, 0);
+      leftLeg.position.set(-0.15 * scale, 0.28 * scale, 0);
+      rightLeg.position.set(0.15 * scale, 0.28 * scale, 0);
+    }
 
     group.add(shadow, body, leftArm, rightArm, leftLeg, rightLeg);
 
@@ -2205,6 +2492,7 @@ export class BridgeRenderer3D {
   }
 
   private updateCamera(state: Readonly<SimulationState>): void {
+    const cp = state.curveProfile;
     const shakeX = state.screenShake > 0 ? Math.sin(state.elapsed * 65) * state.screenShake * 0.38 : 0;
     const shakeY = state.screenShake > 0 ? Math.cos(state.elapsed * 58) * state.screenShake * 0.28 : 0;
 
@@ -2222,50 +2510,62 @@ export class BridgeRenderer3D {
       txBack = warpPulse * 2.5;
     }
 
-    const camX = state.squadX * 0.28 + 0.15 + shakeX;
-    const camY = this.metrics.cameraHeight + shakeY + txLift;
-    const camZ = state.squadZ + this.metrics.cameraDistance + txBack;
+    const camFollowX = CURVE_BRIDGE_CENTER_X + (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.28;
+    const lookFollowX = CURVE_BRIDGE_CENTER_X + (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.24;
+    const camTr = sampleBridgeTransform(
+      camFollowX,
+      this.metrics.cameraHeight + shakeY + txLift,
+      state.squadZ + this.metrics.cameraDistance + txBack,
+      cp
+    );
+    const lookTr = sampleBridgeTransform(lookFollowX, 0.35, state.squadZ + this.metrics.lookAheadZ, cp);
 
-    this.camera.position.set(camX, camY, camZ);
-    this.camera.lookAt(state.squadX * 0.24 + 0.15, 0.35, state.squadZ + this.metrics.lookAheadZ);
+    this.camera.position.set(camTr.x + shakeX, camTr.y, camTr.z);
+    this.camera.lookAt(lookTr.x, lookTr.y, lookTr.z);
   }
 
   private updateSquadVisuals(state: Readonly<SimulationState>): void {
+    const cp = state.curveProfile;
     const isHeavy = state.weaponTier === 'minigun';
     const isWiped = state.squadWipedGray || state.squadCount === 0;
     const firingPulse = state.phase === 'playing' && Math.sin(state.elapsed * 26) > 0.35;
 
     this.squadAura.visible = !isWiped && state.squadCount > 0;
     const auraScale = Math.min(2.6, 0.9 + Math.sqrt(state.squadCount) * 0.24);
-    this.squadAura.position.set(state.squadX, 0.05, state.squadZ + 0.4);
+    const auraTr = sampleBridgeTransform(state.squadX, 0.05, state.squadZ + 0.4, cp);
+    this.squadAura.position.set(auraTr.x, auraTr.y, auraTr.z);
     this.squadAura.scale.setScalar(auraScale);
     (this.squadAura.material as THREE.MeshBasicMaterial).color.setHex(
       state.overdriveTimer > 0 ? 0x4df3ff : 0xffd147
     );
 
     this.squadShadow.visible = state.squadCount > 0;
-    this.squadShadow.position.set(state.squadX, 0.032, state.squadZ + 0.35);
+    const shadowTr = sampleBridgeTransform(state.squadX, 0.032, state.squadZ + 0.35, cp);
+    this.squadShadow.position.set(shadowTr.x, shadowTr.y, shadowTr.z);
     this.squadShadow.scale.setScalar(Math.min(2.4, 0.75 + Math.sqrt(state.squadCount) * 0.26));
 
     this.miniTankRig.visible = state.hasMiniTank && !isWiped;
     if (this.miniTankRig.visible) {
-      this.miniTankRig.position.set(Math.max(-4.1, state.squadX - 1.15), 0, state.squadZ - 0.15);
+      const tankTr = sampleBridgeTransform(Math.max(-4.1, state.squadX - 1.15), 0, state.squadZ - 0.15, cp);
+      this.miniTankRig.position.set(tankTr.x, 0, tankTr.z);
+      this.miniTankRig.rotation.y = tankTr.headingRad;
     }
 
     this.droneRig.visible = state.overdriveTimer > 0 && !isWiped;
     if (this.droneRig.visible) {
-      this.droneRig.position.set(
+      const droneTr = sampleBridgeTransform(
         state.squadX + Math.sin(state.elapsed * 4.5) * 0.8,
         2.45 + Math.cos(state.elapsed * 6) * 0.16,
-        state.squadZ - 0.3
+        state.squadZ - 0.3,
+        cp
       );
+      this.droneRig.position.set(droneTr.x, droneTr.y, droneTr.z);
       this.droneRig.rotation.y = state.elapsed * 4;
     }
 
     const offsetCount = Math.min(state.squadCount, 48);
     const renderCount = isWiped ? 8 : offsetCount;
     const d = this.tempDummy;
-    d.rotation.order = 'XYZ';
 
     this.soldierBodyInst.material = isWiped ? this.soldierGrayMat : this.vertexLambertMat;
     this.soldierBodyInst.count = renderCount;
@@ -2279,51 +2579,49 @@ export class BridgeRenderer3D {
       const off = this.renderOffsets[i] ?? { dx: (i - 3) * 0.55, dz: 0.4, phase: i };
       const sx = Math.max(-4.35, Math.min(4.75, state.squadX + off.dx));
       const sz = state.squadZ + off.dz;
+      const sTr = sampleBridgeTransform(sx, 0, sz, cp);
+      const h = sTr.headingRad;
+      const cosH = Math.cos(h);
+      const sinH = Math.sin(h);
 
-      d.position.set(sx, 0, sz);
-      d.rotation.set(isWiped ? Math.PI * 0.46 : 0, 0, 0);
+      d.position.set(sTr.x, 0, sTr.z);
+      d.rotation.set(isWiped ? Math.PI * 0.46 : 0, h, 0, 'YXZ');
       d.scale.setScalar(1);
       d.updateMatrix();
       this.soldierBodyInst.setMatrixAt(i, d.matrix);
 
-      if (isWiped) {
-        d.position.set(sx - 0.1, 0.22 * Math.cos(Math.PI * 0.46), sz + 0.22 * Math.sin(Math.PI * 0.46));
-        d.rotation.set(Math.PI * 0.46, 0, 0);
+      const placeSoldierPart = (lx: number, ly: number, lz: number, rotX: number, extraY = 0): void => {
+        d.position.set(sTr.x + lx * cosH + lz * sinH, ly, sTr.z - lx * sinH + lz * cosH);
+        d.rotation.set(rotX, h + extraY, 0, 'YXZ');
+        d.scale.setScalar(1);
         d.updateMatrix();
+      };
+
+      if (isWiped) {
+        placeSoldierPart(-0.1, 0.22 * Math.cos(Math.PI * 0.46), 0.22 * Math.sin(Math.PI * 0.46), Math.PI * 0.46);
         this.soldierLeftLegInst.setMatrixAt(i, d.matrix);
 
-        d.position.set(sx + 0.1, 0.22 * Math.cos(Math.PI * 0.46), sz + 0.22 * Math.sin(Math.PI * 0.46));
-        d.updateMatrix();
+        placeSoldierPart(0.1, 0.22 * Math.cos(Math.PI * 0.46), 0.22 * Math.sin(Math.PI * 0.46), Math.PI * 0.46);
         this.soldierRightLegInst.setMatrixAt(i, d.matrix);
       } else {
         const stride = state.phase === 'playing' ? Math.sin(state.elapsed * 15 + off.phase) * 0.58 : 0;
 
-        d.position.set(sx - 0.1, 0.22, sz);
-        d.rotation.set(stride, 0, 0);
-        d.updateMatrix();
+        placeSoldierPart(-0.1, 0.22, 0, stride);
         this.soldierLeftLegInst.setMatrixAt(i, d.matrix);
 
-        d.position.set(sx + 0.1, 0.22, sz);
-        d.rotation.set(-stride, 0, 0);
-        d.updateMatrix();
+        placeSoldierPart(0.1, 0.22, 0, -stride);
         this.soldierRightLegInst.setMatrixAt(i, d.matrix);
 
         if (isHeavy) {
-          d.position.set(sx, 0, sz);
-          d.rotation.set(0, 0, 0);
-          d.updateMatrix();
+          placeSoldierPart(0, 0, 0, 0);
           this.soldierArmorInst.setMatrixAt(i, d.matrix);
 
-          d.position.set(sx + 0.19, 0.69, sz - 0.64);
-          d.rotation.set(0, state.elapsed * 22, 0);
-          d.updateMatrix();
+          placeSoldierPart(0.19, 0.69, -0.64, 0, state.elapsed * 22);
           this.soldierMinigunInst.setMatrixAt(i, d.matrix);
         }
 
         if (firingPulse && i < 10) {
-          d.position.set(sx + 0.19, 0.7, sz - 0.92);
-          d.rotation.set(0, 0, 0);
-          d.updateMatrix();
+          placeSoldierPart(0.19, 0.7, -0.92, 0);
           this.soldierMuzzleInst.setMatrixAt(i, d.matrix);
         }
       }
@@ -2343,6 +2641,7 @@ export class BridgeRenderer3D {
 
   private updateTilesVisuals(_tiles: readonly TileEntity[], squadZ: number): void {
     const d = this.tempDummy;
+    const cp = this.activeCurveProfile;
     this.tileGroups.forEach((groupTiles, key) => {
       const inst = this.tileInstMeshes.get(key);
       if (!inst) return;
@@ -2350,14 +2649,16 @@ export class BridgeRenderer3D {
       for (const tile of groupTiles) {
         if (tile.z > squadZ + 12 || tile.z < squadZ - 115) continue;
         if (!tile.collected) {
-          d.position.set(tile.x, 0.09, tile.z);
-          d.rotation.set(0, 0, 0);
+          const tr = sampleBridgeTransform(tile.x, 0.09, tile.z, cp);
+          d.position.set(tr.x, tr.y, tr.z);
+          d.rotation.set(0, tr.headingRad, 0, 'YXZ');
           d.scale.setScalar(1);
           d.updateMatrix();
           inst.setMatrixAt(count++, d.matrix);
         } else if (tile.flipProgress < 0.96) {
-          d.position.set(tile.x, 0.09 + Math.sin(tile.flipProgress * Math.PI) * 0.45, tile.z);
-          d.rotation.set(Math.min(Math.PI, tile.flipProgress * Math.PI), 0, 0);
+          const tr = sampleBridgeTransform(tile.x, 0.09 + Math.sin(tile.flipProgress * Math.PI) * 0.45, tile.z, cp);
+          d.position.set(tr.x, tr.y, tr.z);
+          d.rotation.set(Math.min(Math.PI, tile.flipProgress * Math.PI), tr.headingRad, 0, 'YXZ');
           d.scale.setScalar(1);
           d.updateMatrix();
           inst.setMatrixAt(count++, d.matrix);
@@ -2459,6 +2760,7 @@ export class BridgeRenderer3D {
   }
 
   private updateObstaclesVisuals(obstacles: readonly ObstacleEntity[], elapsed: number, squadZ: number): void {
+    const cp = this.activeCurveProfile;
     for (const obs of obstacles) {
       const vis = this.obstacleVisuals.get(obs.id);
       if (!vis) continue;
@@ -2471,7 +2773,9 @@ export class BridgeRenderer3D {
       const inView = obs.z <= squadZ + 12 && obs.z >= squadZ - 125;
       vis.group.visible = !obs.broken && inView;
       if (!obs.broken && inView) {
-        vis.group.position.x = obs.x;
+        const tr = sampleBridgeTransform(obs.x, 0, obs.z, cp);
+        vis.group.position.set(tr.x, 0, tr.z);
+        vis.group.rotation.y = tr.headingRad;
         if (vis.spinner) {
           vis.spinner.rotation.x = elapsed * 8.5;
         }
@@ -2487,6 +2791,7 @@ export class BridgeRenderer3D {
 
   private updateEnemiesVisuals(enemies: readonly EnemyEntity[], squadX: number, squadZ: number): void {
     const d = this.tempDummy;
+    const cp = this.activeCurveProfile;
     let gruntIdx = 0;
     let gruntShadowIdx = 0;
 
@@ -2511,12 +2816,13 @@ export class BridgeRenderer3D {
           : enemy.lungeActive
             ? 0.18
             : 0;
+        const eTr = sampleBridgeTransform(enemy.x, 0, enemy.z, cp);
         const dzToSquad = squadZ - enemy.z;
         const aimAngle = dzToSquad > 0.4 ? Math.atan2(squadX - enemy.x, dzToSquad) : 0;
-        const rotY = Math.max(-0.7, Math.min(0.7, aimAngle));
+        const rotY = eTr.headingRad + Math.max(-0.7, Math.min(0.7, aimAngle));
 
-        d.position.set(enemy.x, 0, enemy.z);
-        d.rotation.set(rotX, rotY, 0);
+        d.position.set(eTr.x, 0, eTr.z);
+        d.rotation.set(rotX, rotY, 0, 'YXZ');
         d.scale.setScalar(scale);
         d.updateMatrix();
         this.gruntBodyInst.setMatrixAt(gruntIdx, d.matrix);
@@ -2533,7 +2839,7 @@ export class BridgeRenderer3D {
         const rArmRotX = enemy.dead ? 0 : enemy.lungeActive ? -1.35 : -0.75 + stride * 0.25;
 
         const placeLimb = (inst: THREE.InstancedMesh, lx: number, ly: number, limbRotX: number): void => {
-          d.position.set(enemy.x + lx * cosY * gScale, ly * scale, enemy.z - lx * sinY * gScale);
+          d.position.set(eTr.x + lx * cosY * gScale, ly * scale, eTr.z - lx * sinY * gScale);
           d.rotation.set(rotX + limbRotX, rotY, 0, 'YXZ');
           d.scale.setScalar(scale);
           d.updateMatrix();
@@ -2554,7 +2860,17 @@ export class BridgeRenderer3D {
 
       if (!rig.wasDead && enemy.dead && enemy.deathTimer <= 0) {
         rig.wasDead = true;
-        this.spawnBurst(enemy.x, 1.1, enemy.z, enemy.kind === 'boss' ? 0xff4828 : 0xd6323a, enemy.kind === 'boss' ? 20 : 5);
+        const burstColor =
+          enemy.kind === 'boss'
+            ? 0xff4828
+            : enemy.kind === 'bomber'
+              ? 0xff8a24
+              : enemy.kind === 'turret'
+                ? 0xff226e
+                : enemy.kind === 'drone'
+                  ? 0xff4d3b
+                  : 0xd6323a;
+        this.spawnBurst(enemy.x, enemy.kind === 'drone' ? 2.4 : 1.1, enemy.z, burstColor, enemy.kind === 'boss' ? 20 : 10);
       }
 
       if ((enemy.dead && enemy.deathTimer <= 0) || enemy.z > squadZ + 14 || enemy.z < squadZ - 125) {
@@ -2562,26 +2878,65 @@ export class BridgeRenderer3D {
         continue;
       }
 
+      const eTr = sampleBridgeTransform(enemy.x, 0, enemy.z, cp);
       rig.group.visible = true;
-      rig.group.position.set(enemy.x, 0, enemy.z);
+      rig.group.position.set(eTr.x, 0, eTr.z);
 
       if (enemy.dead) {
         const s = Math.max(0.05, enemy.deathTimer / 0.45);
         rig.group.scale.setScalar(s);
         rig.group.rotation.x = -Math.PI * 0.45 * (1 - s);
+        rig.group.rotation.y = eTr.headingRad;
         rig.shadow.visible = false;
         continue;
       }
 
       rig.shadow.visible = true;
+      const dzToSquad = squadZ - enemy.z;
+      const aimAngle = dzToSquad > 0.4 ? Math.max(-0.7, Math.min(0.7, Math.atan2(squadX - enemy.x, dzToSquad))) : 0;
+
+      if (enemy.kind === 'turret') {
+        const turretTarget = enemy.slamWindup > 0 ? enemy.slamTargetX : squadX;
+        const turretAim =
+          dzToSquad > 0.4 ? Math.max(-0.85, Math.min(0.85, Math.atan2(turretTarget - enemy.x, dzToSquad))) : 0;
+        const pulse = enemy.hitFlash > 0 || enemy.slamWindup > 0 ? 1.06 : 1;
+        rig.group.scale.setScalar(pulse);
+        rig.group.rotation.set(0, eTr.headingRad, 0);
+        rig.rightArm.rotation.set(0, turretAim, 0);
+        continue;
+      }
+
+      if (enemy.kind === 'drone') {
+        const bobY = Math.sin(enemy.animPhase * 0.5) * 0.18;
+        rig.group.position.set(eTr.x, bobY, eTr.z);
+        rig.shadow.position.y = -bobY;
+        const hitPulse = enemy.hitFlash > 0 ? 1.08 : 1;
+        rig.group.scale.setScalar(hitPulse);
+        rig.group.rotation.set(0.14, eTr.headingRad + aimAngle * 0.6, 0, 'YXZ');
+        rig.leftArm.rotation.y = enemy.animPhase * 4.5;
+        rig.rightArm.rotation.y = -enemy.animPhase * 4.5;
+        continue;
+      }
+
+      if (enemy.kind === 'bomber') {
+        const fusing = enemy.slamWindup > 0;
+        const hopY = fusing ? Math.abs(Math.sin(enemy.animPhase * 4.5)) * 0.24 : 0;
+        const fusePulse = fusing ? 1.0 + Math.sin(enemy.animPhase * 6) * 0.15 : enemy.hitFlash > 0 ? 1.1 : 1;
+        rig.group.position.set(eTr.x, hopY, eTr.z);
+        rig.shadow.position.y = -hopY;
+        rig.group.scale.setScalar(fusePulse);
+        rig.group.rotation.set(fusing ? 0.1 : 0.22, eTr.headingRad + aimAngle, 0, 'YXZ');
+        const stride = Math.sin(enemy.animPhase * 1.3) * 0.72;
+        rig.leftLeg.rotation.x = stride;
+        rig.rightLeg.rotation.x = -stride;
+        rig.leftArm.rotation.x = -1.2 + stride * 0.4;
+        rig.rightArm.rotation.x = -1.2 - stride * 0.4;
+        continue;
+      }
+
       const hitPulse = enemy.hitFlash > 0 ? 1.08 : 1;
       rig.group.scale.setScalar(hitPulse);
-      rig.group.rotation.x = enemy.lungeActive ? 0.18 : 0;
-
-      // Orient bots visibly toward the player's squad as they chase across the bridge
-      const dzToSquad = squadZ - enemy.z;
-      const aimAngle = dzToSquad > 0.4 ? Math.atan2(squadX - enemy.x, dzToSquad) : 0;
-      rig.group.rotation.y = Math.max(-0.7, Math.min(0.7, aimAngle));
+      rig.group.rotation.set(enemy.lungeActive ? 0.18 : 0, eTr.headingRad + aimAngle, 0, 'YXZ');
 
       if (enemy.kind === 'boss' && enemy.slamWindup > 0) {
         rig.leftArm.rotation.x = -2.4;
@@ -2628,59 +2983,133 @@ export class BridgeRenderer3D {
     }
   }
 
-  private updateBossTelegraphs(enemies: readonly EnemyEntity[]): void {
+  private updateBossTelegraphs(
+    enemies: readonly EnemyEntity[],
+    projectiles: readonly ProjectileEntity[],
+    squadZ: number
+  ): void {
+    const cp = this.activeCurveProfile;
     let activeIdx = 0;
+    let laserIdx = 0;
+
     for (const enemy of enemies) {
-      if (enemy.dead || enemy.kind !== 'boss' || enemy.slamWindup <= 0) continue;
+      if (enemy.dead || enemy.slamWindup <= 0) continue;
+
+      if (enemy.kind === 'boss') {
+        const tg = this.bossTelegraphPool[activeIdx++];
+        if (!tg) continue;
+        const tr = sampleBridgeTransform(enemy.slamTargetX, 0.06, enemy.z + 0.8, cp);
+        tg.visible = true;
+        tg.position.set(tr.x, tr.y, tr.z);
+        tg.scale.setScalar(1);
+        const progress = 1 - Math.min(1, enemy.slamWindup / 0.65);
+        const inner = tg.children[1] as THREE.Mesh;
+        inner.scale.setScalar(0.2 + progress * 0.8);
+      } else if (enemy.kind === 'bomber') {
+        const tg = this.bossTelegraphPool[activeIdx++];
+        if (!tg) continue;
+        const tr = sampleBridgeTransform(enemy.x, 0.06, enemy.z, cp);
+        tg.visible = true;
+        tg.position.set(tr.x, tr.y, tr.z);
+        tg.scale.setScalar(0.86);
+        const progress = 1 - Math.min(1, enemy.slamWindup / 0.34);
+        const inner = tg.children[1] as THREE.Mesh;
+        inner.scale.setScalar(0.25 + progress * 0.75);
+      } else if (enemy.kind === 'turret') {
+        const beam = this.turretLaserPool[laserIdx++];
+        if (!beam) continue;
+        const origin = sampleBridgeTransform(enemy.x, 1.32, enemy.z + 0.4, cp);
+        const destZ = Math.min(enemy.z + 32, Math.max(enemy.z + 5, squadZ));
+        const target = sampleBridgeTransform(enemy.slamTargetX, 0.9, destZ, cp);
+        const dx = target.x - origin.x;
+        const dz = target.z - origin.z;
+        const len = Math.max(1, Math.hypot(dx, dz));
+        beam.visible = true;
+        beam.position.set(origin.x, origin.y, origin.z);
+        beam.rotation.set(0, Math.atan2(dx, dz), 0);
+        beam.scale.set(1, 1, len);
+      }
+    }
+
+    for (const p of projectiles) {
+      if (!p.alive || p.style !== 'enemy_mortar' || p.targetX === undefined || p.targetZ === undefined) continue;
       const tg = this.bossTelegraphPool[activeIdx++];
       if (!tg) break;
+      const tr = sampleBridgeTransform(p.targetX, 0.06, p.targetZ, cp);
       tg.visible = true;
-      tg.position.set(enemy.slamTargetX, 0.06, enemy.z + 0.8);
-      const progress = 1 - Math.min(1, enemy.slamWindup / 0.65);
+      tg.position.set(tr.x, tr.y, tr.z);
+      tg.scale.setScalar(0.62);
+      const progress = p.totalLife && p.totalLife > 0 ? 1 - Math.max(0, p.life) / p.totalLife : 0.5;
       const inner = tg.children[1] as THREE.Mesh;
-      inner.scale.setScalar(0.2 + progress * 0.8);
+      inner.scale.setScalar(0.18 + progress * 0.82);
     }
+
     for (let i = activeIdx; i < this.bossTelegraphPool.length; i++) {
       this.bossTelegraphPool[i]!.visible = false;
+    }
+    for (let i = laserIdx; i < this.turretLaserPool.length; i++) {
+      this.turretLaserPool[i]!.visible = false;
     }
   }
 
   private updateProjectilesVisuals(state: Readonly<SimulationState>): void {
     const d = this.tempDummy;
-    d.rotation.set(0, 0, 0);
+    const cp = state.curveProfile;
     let goldCount = 0;
     let cyanCount = 0;
     let shellCount = 0;
     let droneCount = 0;
     let orbCount = 0;
+    let laserCount = 0;
+    let mortarCount = 0;
 
     for (let i = 0; i < state.projectiles.length; i++) {
       const p = state.projectiles[i]!;
       if (!p.alive) continue;
-      d.position.set(p.x, p.y, p.z);
+      const tr = sampleBridgeTransform(p.x, p.y, p.z, cp);
+      d.position.set(tr.x, tr.y, tr.z);
+
       if (p.style === 'enemy_orb') {
         if (orbCount >= 32) continue;
         const pulse = 2.3 + Math.sin(state.elapsed * 22 + i) * 0.35;
+        d.rotation.set(0, tr.headingRad, 0);
         d.scale.set(pulse, pulse, pulse * 0.85);
         d.updateMatrix();
         this.bulletEnemyOrbInst.setMatrixAt(orbCount++, d.matrix);
+      } else if (p.style === 'enemy_laser') {
+        if (laserCount >= 32) continue;
+        d.rotation.set(0, tr.headingRad + Math.atan2(p.vx, Math.max(1, p.vz)), 0);
+        d.scale.set(0.85, 0.85, 3.6);
+        d.updateMatrix();
+        this.bulletEnemyLaserInst.setMatrixAt(laserCount++, d.matrix);
+      } else if (p.style === 'enemy_mortar') {
+        if (mortarCount >= 24) continue;
+        const pulse = 2.25 + Math.sin(state.elapsed * 18 + i) * 0.35;
+        d.rotation.set(state.elapsed * 6, tr.headingRad, 0);
+        d.scale.set(pulse, pulse, pulse * 0.72);
+        d.updateMatrix();
+        this.bulletEnemyMortarInst.setMatrixAt(mortarCount++, d.matrix);
       } else if (p.style === 'gold') {
         if (goldCount >= 195) continue;
+        d.rotation.set(0, tr.headingRad, 0);
         d.scale.set(0.95, 0.95, 1.85);
         d.updateMatrix();
         this.bulletGoldInst.setMatrixAt(goldCount++, d.matrix);
       } else if (p.style === 'shell') {
         if (shellCount >= 24) continue;
+        d.rotation.set(0, tr.headingRad, 0);
         d.scale.set(1.9, 1.9, 2.5);
         d.updateMatrix();
         this.bulletShellInst.setMatrixAt(shellCount++, d.matrix);
       } else if (p.style === 'drone') {
         if (droneCount >= 48) continue;
+        d.rotation.set(0, tr.headingRad, 0);
         d.scale.set(1.25, 1.25, 2.6);
         d.updateMatrix();
         this.bulletDroneInst.setMatrixAt(droneCount++, d.matrix);
       } else {
         if (cyanCount >= 195) continue;
+        d.rotation.set(0, tr.headingRad, 0);
         d.scale.set(p.style === 'heavy' ? 1.2 : 0.95, 0.95, 2.4);
         d.updateMatrix();
         this.bulletCyanInst.setMatrixAt(cyanCount++, d.matrix);
@@ -2692,14 +3121,19 @@ export class BridgeRenderer3D {
     this.bulletShellInst.count = shellCount;
     this.bulletDroneInst.count = droneCount;
     this.bulletEnemyOrbInst.count = orbCount;
+    this.bulletEnemyLaserInst.count = laserCount;
+    this.bulletEnemyMortarInst.count = mortarCount;
     if (goldCount > 0) this.bulletGoldInst.instanceMatrix.needsUpdate = true;
     if (cyanCount > 0) this.bulletCyanInst.instanceMatrix.needsUpdate = true;
     if (shellCount > 0) this.bulletShellInst.instanceMatrix.needsUpdate = true;
     if (droneCount > 0) this.bulletDroneInst.instanceMatrix.needsUpdate = true;
     if (orbCount > 0) this.bulletEnemyOrbInst.instanceMatrix.needsUpdate = true;
+    if (laserCount > 0) this.bulletEnemyLaserInst.instanceMatrix.needsUpdate = true;
+    if (mortarCount > 0) this.bulletEnemyMortarInst.instanceMatrix.needsUpdate = true;
   }
 
   private updatePopupsVisuals(state: Readonly<SimulationState>): void {
+    const cp = state.curveProfile;
     for (let i = 0; i < this.popupPool.length; i++) {
       const item = this.popupPool[i]!;
       const pop = state.popups[i];
@@ -2708,7 +3142,8 @@ export class BridgeRenderer3D {
         continue;
       }
       item.sprite.visible = true;
-      item.sprite.position.set(pop.x, pop.y, pop.z);
+      const tr = sampleBridgeTransform(pop.x, pop.y, pop.z, cp);
+      item.sprite.position.set(tr.x, tr.y, tr.z);
       const alpha = Math.max(0, 1 - pop.age / pop.duration);
       (item.sprite.material as THREE.SpriteMaterial).opacity = alpha;
 
@@ -2733,6 +3168,7 @@ export class BridgeRenderer3D {
   }
 
   private updateShockwavesVisuals(state: Readonly<SimulationState>): void {
+    const cp = state.curveProfile;
     for (let i = 0; i < this.shockwavePool.length; i++) {
       const swMesh = this.shockwavePool[i]!;
       const sw = state.shockwaves[i];
@@ -2742,9 +3178,10 @@ export class BridgeRenderer3D {
       }
       swMesh.visible = true;
       const t = Math.min(1, sw.age / sw.duration);
-      swMesh.position.set(sw.x, 0.08, sw.z);
+      const tr = sampleBridgeTransform(sw.x, 0.08, sw.z, cp);
+      swMesh.position.set(tr.x, tr.y, tr.z);
       swMesh.scale.setScalar(0.5 + t * sw.maxRadius);
-      swMesh.rotation.y = t * 0.4;
+      swMesh.rotation.y = tr.headingRad + t * 0.4;
       const mat = swMesh.material as THREE.MeshBasicMaterial;
       mat.color.setHex(sw.colorHex);
       mat.opacity = (1 - t) * 0.92;
@@ -2771,6 +3208,7 @@ export class BridgeRenderer3D {
 
   private updateAmbientMotes(state: Readonly<SimulationState>): void {
     const t = state.elapsed;
+    const cp = state.curveProfile;
     const isRising = state.environment === 'lava_canyon' || state.environment === 'toxic_swamp';
     const d = this.moteDummy;
     for (let i = 0; i < this.ambientPool.length; i++) {
@@ -2779,7 +3217,8 @@ export class BridgeRenderer3D {
       const swayY = isRising
         ? ((t * m.speed * 1.6 + m.phase * 2) % 7) - 1.5
         : Math.cos(t * m.speed * 0.9 + m.phase) * 0.85;
-      d.position.set(m.ox + swayX, m.oy + swayY, state.squadZ + m.oz);
+      const tr = sampleBridgeTransform(CURVE_BRIDGE_CENTER_X + m.ox + swayX, m.oy + swayY, state.squadZ + m.oz, cp);
+      d.position.set(tr.x, tr.y, tr.z);
       d.rotation.set(t * 0.8, t * m.speed, 0);
       d.updateMatrix();
       this.ambientMotesMesh.setMatrixAt(i, d.matrix);
@@ -2794,6 +3233,8 @@ export class BridgeRenderer3D {
     if (!ctx) return;
     const w = canvas.width;
     const h = canvas.height;
+    const cp = state.curveProfile;
+    const camCenter = sampleBridgeTransform(CURVE_BRIDGE_CENTER_X, 0, state.squadZ, cp);
 
     const pal = ENV_PALETTES[state.environment];
     const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
@@ -2803,11 +3244,12 @@ export class BridgeRenderer3D {
     ctx.fillRect(0, 0, w, h);
 
     const project = (wx: number, wz: number): { sx: number; sy: number; sc: number } | null => {
-      const dz = wz - state.squadZ;
+      const tr = sampleBridgeTransform(wx, 0, wz, cp);
+      const dz = tr.z - state.squadZ;
       const depth = -dz + 8;
       if (depth <= 1.2 || depth > 120) return null;
       const sc = 9.5 / depth;
-      const sx = w * 0.5 + (wx - state.squadX * 0.25) * sc * Math.min(w, h) * 0.085;
+      const sx = w * 0.5 + (tr.x - camCenter.x - (state.squadX - CURVE_BRIDGE_CENTER_X) * 0.25) * sc * Math.min(w, h) * 0.085;
       const sy = h * 0.14 + (h * 0.72) * (1 / (1 + (depth - 8) * 0.075));
       return { sx, sy, sc };
     };

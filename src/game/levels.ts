@@ -1,5 +1,6 @@
 import type {
   BarrelEntity,
+  BridgeCurveProfile,
   EnemyEntity,
   GateEntity,
   MathGateEntity,
@@ -36,6 +37,17 @@ const ENVIRONMENT_ROTATION: readonly StageEnvironment[] = [
   'cyber_skyway',
   'void_citadel',
 ];
+
+const CURVE_PROFILE_MAP: Record<StageEnvironment, BridgeCurveProfile> = {
+  ocean_bridge: 'ocean_s_bend',
+  desert_canyon: 'canyon_sweep',
+  toxic_swamp: 'serpentine',
+  arctic_glacier: 'chicane_sprint',
+  sunset_viaduct: 'ocean_s_bend',
+  lava_canyon: 'canyon_sweep',
+  cyber_skyway: 'serpentine',
+  void_citadel: 'void_helix',
+};
 
 const STAGE_TRANSITION_MAP: Record<StageEnvironment, StageTransitionEffect> = {
   ocean_bridge: 'hydropulse',
@@ -207,6 +219,75 @@ function makeBoss(
   };
 }
 
+function makeBomber(id: string, x: number, z: number, hp: number, speed: number, freeRoam = true): EnemyEntity {
+  return {
+    id,
+    kind: 'bomber',
+    x,
+    z,
+    hp,
+    maxHp: hp,
+    speed,
+    radius: 0.52,
+    hitFlash: 0,
+    dead: false,
+    deathTimer: 0,
+    animPhase: 0.3,
+    slamWindup: 0,
+    slamTargetX: x,
+    slamCooldown: 0,
+    attackCooldown: 1.0,
+    lungeActive: false,
+    freeRoam,
+  };
+}
+
+function makeTurret(id: string, x: number, z: number, hp: number): EnemyEntity {
+  return {
+    id,
+    kind: 'turret',
+    x,
+    z,
+    hp,
+    maxHp: hp,
+    speed: 0,
+    radius: 0.68,
+    hitFlash: 0,
+    dead: false,
+    deathTimer: 0,
+    animPhase: 0,
+    slamWindup: 0,
+    slamTargetX: x,
+    slamCooldown: 0.55,
+    attackCooldown: 1.35,
+    lungeActive: false,
+    freeRoam: false,
+  };
+}
+
+function makeDrone(id: string, x: number, z: number, hp: number, speed: number, freeRoam = true): EnemyEntity {
+  return {
+    id,
+    kind: 'drone',
+    x,
+    z,
+    hp,
+    maxHp: hp,
+    speed,
+    radius: 0.58,
+    hitFlash: 0,
+    dead: false,
+    deathTimer: 0,
+    animPhase: 0.9,
+    slamWindup: 0,
+    slamTargetX: x,
+    slamCooldown: 0,
+    attackCooldown: 1.15,
+    lungeActive: false,
+    freeRoam,
+  };
+}
+
 function createGate(id: string, track: TrackColor, x: number, z: number, hp: number): GateEntity {
   return {
     id,
@@ -300,6 +381,7 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const scale = 1 + (stage - 1) * 0.18;
   const environment = ENVIRONMENT_ROTATION[(stage - 1) % ENVIRONMENT_ROTATION.length] ?? 'ocean_bridge';
   const pathLayout = LAYOUT_ROTATION[(stage - 1) % LAYOUT_ROTATION.length] ?? 'right_tracks';
+  const curveProfile = CURVE_PROFILE_MAP[environment];
   const forwardSpeed = Number((10.4 + (stage - 1) * 0.24).toFixed(2));
   const length = 356 + Math.min(stage - 1, 7) * 18;
 
@@ -498,6 +580,9 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
   const gruntHpMid = Math.round(5 * scale);
   const gruntHpLate = Math.round(10 * scale);
   const bruteHp = Math.round(32 * scale);
+  const bomberHp = Math.round(18 * scale);
+  const turretHp = Math.round(28 * scale);
+  const droneHp = Math.round(18 * scale);
 
   const boss1Hp = Math.round(320 * scale);
   const boss2Hp = Math.round(480 * scale);
@@ -505,34 +590,54 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
 
   const enemies: EnemyEntity[] = [
     ...createGruntCluster(`s${stage}_h1`, c1, -49, 2, 3, gruntHpEarly, 1.65 + stage * 0.08),
+    makeBomber(`s${stage}_bomber_1`, c1Alt + 0.9, -72, bomberHp, 2.95 + stage * 0.1),
     ...createGruntCluster(`s${stage}_h2`, c1Alt, -81, 3, 4, gruntHpMid, 1.8 + stage * 0.08),
     makeBoss(`s${stage}_boss_1`, c1, -102, boss1Hp, 2.15 + stage * 0.08, 1.35, 0),
     ...createGruntCluster(`s${stage}_h3`, c2Alt, -118, 3, 5, gruntHpMid, 1.9 + stage * 0.08),
+    makeBomber(`s${stage}_bomber_2`, c2 + 0.85, -138, Math.round(bomberHp * 1.25), 3.05 + stage * 0.1),
+    makeTurret(`s${stage}_turret_1`, c2 - 1.15, -184, turretHp),
     ...createGruntCluster(`s${stage}_h4`, c2, -178, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
     makeBoss(`s${stage}_boss_2`, -1.6, -210, boss2Hp, 2.25 + stage * 0.09, 1.45, 1.4, true),
+    makeDrone(`s${stage}_drone_1`, c1, -246, droneHp, 1.95 + stage * 0.08),
     ...createGruntCluster(`s${stage}_h5`, c1Alt, -270, 4, 5, gruntHpLate, 2.0 + stage * 0.08, true),
     makeBoss(`s${stage}_boss_3`, 0.2, -(length - 18), boss3Hp, 2.25 + stage * 0.1, 1.55, 2.5, true),
     ...createGruntCluster(`s${stage}_h6`, 0.2, -(length - 34), 3, 6, gruntHpLate, 2.05 + stage * 0.09, true),
   ];
 
-  // Gradually introduce Armored Brutes & extra late bridge wave across long stages
+  // Gradually introduce Armored Brutes & extra bombers/turrets/drones across escalating stages
+  if (stage >= 2) {
+    enemies.push(
+      makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 1.95 + stage * 0.07),
+      makeTurret(`s${stage}_turret_2`, c2Alt, -114, Math.round(turretHp * 0.95)),
+      makeDrone(`s${stage}_drone_2`, c2, -162, droneHp, 2.05 + stage * 0.08)
+    );
+  }
+  if (stage >= 3) {
+    enemies.push(
+      makeBrute(`s${stage}_brute_2`, c2, -172, Math.round(bruteHp * 1.25), 2.05 + stage * 0.07, true),
+      makeBomber(`s${stage}_bomber_3`, c2Alt, -196, Math.round(bomberHp * 1.4), 2.45 + stage * 0.09),
+      makeTurret(`s${stage}_turret_3`, c1Alt, -262, Math.round(turretHp * 1.2))
+    );
+  }
   if (stage >= 4) {
     enemies.push(...createGruntCluster(`s${stage}_h_ext`, c1, -(length - 102), 3, 5, gruntHpLate, 2.0 + stage * 0.08, true));
   }
-  if (stage >= 2) {
-    enemies.push(makeBrute(`s${stage}_brute_1`, c1Alt, -77, bruteHp, 1.95 + stage * 0.07));
-  }
-  if (stage >= 3) {
-    enemies.push(makeBrute(`s${stage}_brute_2`, c2, -172, Math.round(bruteHp * 1.25), 2.05 + stage * 0.07, true));
-  }
   if (stage >= 5) {
-    enemies.push(makeBrute(`s${stage}_brute_3`, -1.5, -276, Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
+    enemies.push(
+      makeBrute(`s${stage}_brute_3`, -1.5, -276, Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true),
+      makeDrone(`s${stage}_drone_3`, c1Alt, -124, Math.round(droneHp * 1.3), 2.15 + stage * 0.08),
+      makeBomber(`s${stage}_bomber_4`, 0.2, -(length - 64), Math.round(bomberHp * 1.55), 2.55 + stage * 0.09)
+    );
   }
   if (stage >= 6) {
     enemies.push(makeBrute(`s${stage}_brute_4`, 1.8, -(length - 38), Math.round(bruteHp * 1.35), 2.15 + stage * 0.07, true));
   }
   if (stage >= 7) {
-    enemies.push(makeBrute(`s${stage}_brute_5`, c1, -158, Math.round(bruteHp * 1.4), 2.2, true));
+    enemies.push(
+      makeBrute(`s${stage}_brute_5`, c1, -158, Math.round(bruteHp * 1.4), 2.2, true),
+      makeTurret(`s${stage}_turret_4`, 0.2, -(length - 48), Math.round(turretHp * 1.4)),
+      makeDrone(`s${stage}_drone_4`, c2Alt, -(length - 82), Math.round(droneHp * 1.45), 2.25)
+    );
   }
   if (stage >= 8) {
     enemies.push(makeBrute(`s${stage}_brute_6`, 0.2, -(length - 56), Math.round(bruteHp * 1.5), 2.25, true));
@@ -542,6 +647,7 @@ export function buildStageBlueprint(stageNumber: number): StageBlueprint {
     stageNumber: stage,
     environment,
     pathLayout,
+    curveProfile,
     forwardSpeed,
     length,
     trackSegments,

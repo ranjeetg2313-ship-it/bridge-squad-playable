@@ -2,8 +2,22 @@ export type WeaponTier = 'rifle' | 'ak47' | 'minigun';
 export type TrackColor = 'blue' | 'yellow' | 'cyan';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 export type PedestalReward = 'ak47' | 'minigun' | 'minitank' | 'chest';
-export type EnemyKind = 'grunt' | 'brute' | 'boss';
-export type BulletStyle = 'gold' | 'cyan' | 'heavy' | 'shell' | 'drone' | 'enemy_orb';
+export type EnemyKind = 'grunt' | 'brute' | 'boss' | 'bomber' | 'turret' | 'drone';
+export type BulletStyle =
+  | 'gold'
+  | 'cyan'
+  | 'heavy'
+  | 'shell'
+  | 'drone'
+  | 'enemy_orb'
+  | 'enemy_laser'
+  | 'enemy_mortar';
+export type BridgeCurveProfile =
+  | 'ocean_s_bend'
+  | 'canyon_sweep'
+  | 'serpentine'
+  | 'chicane_sprint'
+  | 'void_helix';
 export type StageEnvironment =
   | 'ocean_bridge'
   | 'desert_canyon'
@@ -151,6 +165,10 @@ export interface ProjectileEntity {
   hostile?: boolean;
   alive: boolean;
   life: number;
+  startY?: number;
+  totalLife?: number;
+  targetX?: number;
+  targetZ?: number;
 }
 
 export interface FloatingPopup {
@@ -184,6 +202,7 @@ export interface StageBlueprint {
   stageNumber: number;
   environment: StageEnvironment;
   pathLayout: PathLayout;
+  curveProfile: BridgeCurveProfile;
   forwardSpeed: number;
   length: number;
   trackSegments: TrackSegment[];
@@ -224,6 +243,7 @@ export interface SimulationState {
   stage: number;
   environment: StageEnvironment;
   pathLayout: PathLayout;
+  curveProfile: BridgeCurveProfile;
   forwardSpeed: number;
   score: number;
   coinsEarned: number;

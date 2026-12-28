@@ -364,4 +364,90 @@ describe('GameSimulation', () => {
     expect(Math.abs(s60.squadX - s240.squadX)).toBeLessThan(0.05);
     expect(s240.kills).toBeGreaterThanOrEqual(4);
   });
+
+  it('triggers dash-bomber fuse detonation at close range and chain-blasts when shot at distance', () => {
+    const sim = new GameSimulation(1, 0, { startSquad: 3, damageMult: 0.2, bountyMult: 1 });
+    sim.startRun(1, 0);
+
+    const bomber = sim.getState().enemies.find((e) => e.id === 's1_bomber_1')!;
+    expect(bomber).toBeDefined();
+
+    // Steer down -0.95 toward bomber with low-DPS squad so it survives approach and triggers fuse
+    sim.setTargetX(-0.95);
+    let sawFuseWindup = false;
+    let sawBomberBlast = false;
+    for (let i = 0; i < 600 && sim.getState().phase === 'playing'; i++) {
+      sim.step(1 / 60);
+      if (bomber.slamWindup > 0) sawFuseWindup = true;
+      if (sawFuseWindup && bomber.dead) {
+        sawBomberBlast = sim.drainEvents().some((e) => e.type === 'barrel_boom');
+        break;
+      }
+      sim.drainEvents();
+    }
+
+    expect(sawFuseWindup).toBe(true);
+    expect(sawBomberBlast).toBe(true);
+
+    // Verify shooting down a distant bomber triggers a chain explosion shockwave safely
+    const simRanged = new GameSimulation(1, 0, { startSquad: 10, damageMult: 1.5, bountyMult: 1 });
+    simRanged.startRun(1, 0);
+    const bomberRanged = simRanged.getState().enemies.find((e) => e.id === 's1_bomber_1')!;
+    let killedAtRange = false;
+    for (let i = 0; i < 600; i++) {
+      simRanged.setTargetX(bomberRanged.x);
+      simRanged.step(1 / 60);
+      if (bomberRanged.dead && bomberRanged.hp <= 0) {
+        killedAtRange = simRanged.drainEvents().some((e) => e.type === 'barrel_boom');
+        break;
+      }
+      simRanged.drainEvents();
+    }
+    expect(killedAtRange).toBe(true);
+  });
+
+  it('activates laser-locking Turrets and mortar-dropping Drones across lanes', () => {
+    const sim = new GameSimulation(2, 0, { startSquad: 28, damageMult: 1.6, bountyMult: 1 });
+    sim.startRun(2, 0);
+
+    let sawLaserLock = false;
+    let sawLaserBolt = false;
+    let sawMortarDrop = false;
+    let sawMortarImpact = false;
+    let prevShockwaves = 0;
+
+    for (let i = 0; i < 1200 && sim.getState().phase === 'playing'; i++) {
+      const st = sim.getState();
+      // Keep on left side (-3.8) so turrets & drones on right combat lane stay alive in cross-lane fire
+      sim.setTargetX(st.squadZ > -85 ? -1.45 : -3.8);
+      sim.step(1 / 60);
+
+      const next = sim.getState();
+      if (next.enemies.some((e) => !e.dead && e.kind === 'turret' && e.slamWindup > 0)) {
+        sawLaserLock = true;
+      }
+      if (next.projectiles.some((p) => p.style === 'enemy_laser')) sawLaserBolt = true;
+      if (next.projectiles.some((p) => p.style === 'enemy_mortar')) sawMortarDrop = true;
+      if (sawMortarDrop && next.shockwaves.length > prevShockwaves) {
+        sawMortarImpact = true;
+      }
+      prevShockwaves = next.shockwaves.length;
+
+      if (sawLaserLock && sawLaserBolt && sawMortarDrop && sawMortarImpact) break;
+    }
+
+    expect(sawLaserLock).toBe(true);
+    expect(sawLaserBolt).toBe(true);
+    expect(sawMortarDrop).toBe(true);
+    expect(sawMortarImpact).toBe(true);
+  });
+
+  it('assigns distinct curvy bridge profiles across all 8 stages', () => {
+    const profiles = new Set<string>();
+    for (let s = 1; s <= 8; s++) {
+      const sim = new GameSimulation(s, 0);
+      profiles.add(sim.getState().curveProfile);
+    }
+    expect(profiles.size).toBe(5);
+  });
 });

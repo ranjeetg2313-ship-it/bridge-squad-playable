@@ -408,10 +408,15 @@ async function run() {
     await standalone.page.waitForFunction(() => window.__BRIDGE_SQUAD_DEBUG__().phase === 'playing');
 
     let victoryReached = false;
+    let capturedCurvyOcean = false;
     let lastDiag = null;
     for (let step = 0; step < 340; step++) {
       const d = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
       lastDiag = d;
+      if (!capturedCurvyOcean && d.squadZ < -88 && d.squadZ > -135) {
+        capturedCurvyOcean = true;
+        await standalone.page.screenshot({ path: path.join(screenshotDir, 'curvy-ocean-playing.png') });
+      }
       if (d.phase === 'victory') {
         victoryReached = true;
         break;
@@ -463,6 +468,7 @@ async function run() {
     }, null, { polling: 100, timeout: 10000 });
     const perfDiag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
     assert(perfDiag.webglAvailable === true, 'Expected WebGL active');
+    assert(perfDiag.curveProfile === 'canyon_sweep', `Expected Stage 2 canyon_sweep curveProfile, got ${perfDiag.curveProfile}`);
     assert(perfDiag.drawCalls > 0 && perfDiag.drawCalls < 180, `Expected instanced drawCalls < 180, got ${perfDiag.drawCalls}`);
     console.log(`Runtime GPU Telemetry: drawCalls=${perfDiag.drawCalls}, fps=${perfDiag.fps}`);
     await standalone.page.screenshot({ path: path.join(screenshotDir, 'desert-canyon-playing.png') });
