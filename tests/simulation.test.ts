@@ -345,4 +345,23 @@ describe('GameSimulation', () => {
     expect(sim.getState().stage).toBe(9);
     expect(getStageTransitionEffect(sim.getState().environment)).toBe('hydropulse');
   });
+
+  it('supports high-refresh-rate sub-stepping (120Hz/240Hz) matching 60Hz kinematics', () => {
+    const sim60 = new GameSimulation(1, 0, { startSquad: 6, damageMult: 1, bountyMult: 1 });
+    const sim240 = new GameSimulation(1, 0, { startSquad: 6, damageMult: 1, bountyMult: 1 });
+    sim60.startRun(1, 0);
+    sim240.startRun(1, 0);
+
+    sim60.setTargetX(-1.85);
+    sim240.setTargetX(-1.85);
+
+    advanceSeconds(sim60, 4.0, 1 / 60);
+    advanceSeconds(sim240, 4.0, 1 / 240);
+
+    const s60 = sim60.getState();
+    const s240 = sim240.getState();
+    expect(Math.abs(s60.squadZ - s240.squadZ)).toBeLessThan(0.5);
+    expect(Math.abs(s60.squadX - s240.squadX)).toBeLessThan(0.05);
+    expect(s240.kills).toBeGreaterThanOrEqual(4);
+  });
 });

@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { computeResponsiveCameraMetrics, type ViewportMetrics } from './cameraMath';
 import { BRIDGE_MAX_X, BRIDGE_MIN_X } from './levels';
 import type {
   BarrelEntity,
   EnemyEntity,
+  EnemyKind,
   GateEntity,
   MathGateEntity,
   ObstacleEntity,
@@ -13,6 +15,39 @@ import type {
   TileEntity,
   TrackColor,
 } from './types';
+
+/** Paints a geometry's vertices with a linear RGB hex color for vertex-colored merging. */
+function paintPart(geo: THREE.BufferGeometry, hexColor: number): THREE.BufferGeometry {
+  const nonIdx = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIdx !== geo) geo.dispose();
+  const count = nonIdx.attributes.position!.count;
+  const cols = new Float32Array(count * 3);
+  const c = new THREE.Color(hexColor);
+  for (let i = 0; i < count; i++) {
+    const o = i * 3;
+    cols[o] = c.r;
+    cols[o + 1] = c.g;
+    cols[o + 2] = c.b;
+  }
+  nonIdx.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return nonIdx;
+}
+
+/** Merges static sub-geometries into one GPU buffer to slash WebGL draw calls. */
+function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const nonIndexed = parts.map((g) => (g.index ? g.toNonIndexed() : g));
+  const merged = mergeGeometries(nonIndexed, false);
+  for (const g of nonIndexed) {
+    if (!parts.includes(g)) g.dispose();
+  }
+  if (!merged) {
+    return parts[0] ?? new THREE.BoxGeometry(0.1, 0.1, 0.1);
+  }
+  for (const g of parts) {
+    if (g !== merged) g.dispose();
+  }
+  return merged;
+}
 
 function createFloorPatternTexture(env: StageEnvironment): THREE.CanvasTexture {
   const size = 256;
@@ -372,30 +407,30 @@ function createCounterBadge(initialText: string, accent = '#ffffff'): {
   return { sprite, canvas, texture, updateText };
 }
 
-interface SoldierRig {
-  group: THREE.Group;
-  torso: THREE.Mesh;
-  helmet: THREE.Mesh;
-  helmetRim: THREE.Mesh;
-  vest: THREE.Mesh;
-  bandolier: THREE.Mesh;
-  rifleGroup: THREE.Group;
-  minigunBarrels: THREE.Mesh;
-  muzzleFlash: THREE.Mesh;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
+interface SoldierGeometrySet {
+  bodyGeo: THREE.BufferGeometry;
+  armorGeo: THREE.BufferGeometry;
+  minigunGeo: THREE.BufferGeometry;
+  muzzleGeo: THREE.BufferGeometry;
+  legGeo: THREE.BufferGeometry;
+}
+
+interface EnemyGeometrySet {
+  shadowGeo: THREE.BufferGeometry;
+  bodyGeo: THREE.BufferGeometry;
+  leftArmGeo: THREE.BufferGeometry;
+  rightArmGeo: THREE.BufferGeometry;
+  legGeo: THREE.BufferGeometry;
 }
 
 interface EnemyRig {
   group: THREE.Group;
-  torso: THREE.Mesh;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
+  leftArm: THREE.Mesh;
+  rightArm: THREE.Mesh;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   shadow: THREE.Mesh;
+  wasDead: boolean;
   hpSprite?: THREE.Sprite;
   hpCanvas?: HTMLCanvasElement;
   hpTexture?: THREE.CanvasTexture;
@@ -406,17 +441,20 @@ interface GateVisual {
   group: THREE.Group;
   panel: THREE.Mesh;
   badge: ReturnType<typeof createCounterBadge>;
+  wasBroken: boolean;
 }
 
 interface MathGateVisual {
   group: THREE.Group;
   panel: THREE.Mesh;
   badge: ReturnType<typeof createCounterBadge>;
+  wasConsumed: boolean;
 }
 
 interface BarrelVisual {
   group: THREE.Group;
   drum: THREE.Mesh;
+  wasExploded: boolean;
 }
 
 interface PedestalVisual {
@@ -424,6 +462,7 @@ interface PedestalVisual {
   base: THREE.Mesh;
   preview: THREE.Group;
   badge: ReturnType<typeof createCounterBadge>;
+  wasBroken: boolean;
 }
 
 interface ObstacleVisual {
@@ -431,6 +470,7 @@ interface ObstacleVisual {
   primaryMesh: THREE.Mesh;
   spinner: THREE.Group | null;
   badge: ReturnType<typeof createCounterBadge> | null;
+  wasBroken: boolean;
 }
 
 interface ParticleShard {
@@ -443,7 +483,6 @@ interface ParticleShard {
 }
 
 interface AmbientMote {
-  mesh: THREE.Mesh;
   ox: number;
   oy: number;
   oz: number;
@@ -575,7 +614,7 @@ export class BridgeRenderer3D {
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private floorMesh: THREE.Mesh;
-  private floorMat: THREE.MeshStandardMaterial;
+  private floorMat: THREE.MeshLambertMaterial;
   private floorTex: THREE.CanvasTexture;
   private roadTex: THREE.CanvasTexture;
   private skyDomeMesh: THREE.Mesh;
@@ -590,15 +629,56 @@ export class BridgeRenderer3D {
   private droneRig: THREE.Group;
   private bossTelegraphPool: THREE.Group[] = [];
 
-  private soldierPool: SoldierRig[] = [];
-  private bulletPool: THREE.Mesh[] = [];
+  private soldierBodyInst!: THREE.InstancedMesh;
+  private soldierLeftLegInst!: THREE.InstancedMesh;
+  private soldierRightLegInst!: THREE.InstancedMesh;
+  private soldierArmorInst!: THREE.InstancedMesh;
+  private soldierMinigunInst!: THREE.InstancedMesh;
+  private soldierMuzzleInst!: THREE.InstancedMesh;
+
+  private gruntBodyInst!: THREE.InstancedMesh;
+  private gruntShadowInst!: THREE.InstancedMesh;
+  private gruntLeftArmInst!: THREE.InstancedMesh;
+  private gruntRightArmInst!: THREE.InstancedMesh;
+  private gruntLeftLegInst!: THREE.InstancedMesh;
+  private gruntRightLegInst!: THREE.InstancedMesh;
+  private readonly gruntDeathBursts = new Set<string>();
+
+  private bulletGoldInst!: THREE.InstancedMesh;
+  private bulletCyanInst!: THREE.InstancedMesh;
+  private bulletShellInst!: THREE.InstancedMesh;
+  private bulletDroneInst!: THREE.InstancedMesh;
+  private bulletEnemyOrbInst!: THREE.InstancedMesh;
+
+  private tileInstMeshes = new Map<string, THREE.InstancedMesh>();
+  private readonly tileGroups = new Map<string, TileEntity[]>();
+
   private popupPool: Array<{ sprite: THREE.Sprite; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; lastText: string }> = [];
-  private shockwavePool: THREE.Group[] = [];
+  private shockwavePool: THREE.Mesh[] = [];
   private particlePool: ParticleShard[] = [];
   private ambientPool: AmbientMote[] = [];
+  private ambientMotesMesh!: THREE.InstancedMesh;
+  private readonly tempDummy = new THREE.Object3D();
+  private readonly moteDummy = new THREE.Object3D();
   private ambientMoteMat = new THREE.MeshBasicMaterial({ color: 0xb8ecff, transparent: true, opacity: 0.72 });
+  private readonly renderOffsets: Array<{ dx: number; dz: number; phase: number }> = Array.from(
+    { length: 48 },
+    (_, i) => {
+      if (i === 0) return { dx: 0, dz: 0, phase: 0 };
+      const ring = Math.floor((i - 1) / 5) + 1;
+      const pos = (i - 1) % 5;
+      return {
+        dx: (pos - 2) * 0.44,
+        dz: ring * 0.52 + (pos % 2) * 0.14,
+        phase: i * 0.85,
+      };
+    }
+  );
+  private readonly soldierGeos: SoldierGeometrySet;
+  private readonly enemyGeoCache: Record<EnemyKind, EnemyGeometrySet>;
+  private readonly tileGeo = new THREE.BoxGeometry(1.12, 0.16, 1.9);
+  private readonly sharedGeometries = new Set<THREE.BufferGeometry>();
 
-  private tileMeshes = new Map<string, THREE.Mesh>();
   private gateVisuals = new Map<string, GateVisual>();
   private mathGateVisuals = new Map<string, MathGateVisual>();
   private barrelVisuals = new Map<string, BarrelVisual>();
@@ -613,6 +693,11 @@ export class BridgeRenderer3D {
   private transitionDuration = 1.35;
   private transitionMidBurstDone = false;
   private transitionColorHex = 0xffd54a;
+  private adaptiveDprScale = 1;
+  private avgFrameMs = 16.6;
+  private lastAppliedWidth = 0;
+  private lastAppliedHeight = 0;
+  private lastAppliedDpr = 0;
 
   private readonly shadowMat = new THREE.MeshBasicMaterial({
     color: 0x050914,
@@ -620,24 +705,16 @@ export class BridgeRenderer3D {
     opacity: 0.34,
     depthWrite: false,
   });
-  private readonly visorMat = new THREE.MeshStandardMaterial({ color: 0x0d192e, metalness: 0.8, roughness: 0.15 });
-  private readonly soldierHelmetMat = new THREE.MeshStandardMaterial({ color: 0x1d75ff, roughness: 0.32, metalness: 0.25 });
-  private readonly soldierShirtMat = new THREE.MeshStandardMaterial({ color: 0x2d85ff, roughness: 0.48 });
-  private readonly soldierVestMat = new THREE.MeshStandardMaterial({ color: 0x15284c, roughness: 0.52, metalness: 0.18 });
-  private readonly soldierBandolierMat = new THREE.MeshStandardMaterial({ color: 0xf0ba32, roughness: 0.38, metalness: 0.52 });
-  private readonly soldierGrayMat = new THREE.MeshStandardMaterial({ color: 0x767d87, roughness: 0.85 });
-  private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xf4c39e, roughness: 0.6 });
-  private readonly mutantSkinMat = new THREE.MeshStandardMaterial({ color: 0xebae94, roughness: 0.68 });
-  private readonly mutantScarMat = new THREE.MeshStandardMaterial({ color: 0xb01b22, roughness: 0.42 });
-  private readonly mutantPantsMat = new THREE.MeshStandardMaterial({ color: 0xdf212c, roughness: 0.58 });
-  private readonly gruntShirtMat = new THREE.MeshStandardMaterial({ color: 0xd82834, roughness: 0.5 });
-  private readonly bruteArmorMat = new THREE.MeshStandardMaterial({ color: 0x851622, roughness: 0.38, metalness: 0.34 });
-  private readonly enemyArmorDarkMat = new THREE.MeshStandardMaterial({ color: 0x2b1724, roughness: 0.45, metalness: 0.45 });
-  private readonly enemyEyeMat = new THREE.MeshBasicMaterial({ color: 0xff5a2e });
-  private readonly enemyCoreMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
-  private readonly darkPantsMat = new THREE.MeshStandardMaterial({ color: 0x1d2433, roughness: 0.72 });
-  private readonly gunMetalMat = new THREE.MeshStandardMaterial({ color: 0x252e3f, metalness: 0.68, roughness: 0.3 });
-  private readonly woodStockMat = new THREE.MeshStandardMaterial({ color: 0x8f5327, roughness: 0.6 });
+  private readonly vertexLambertMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private readonly soldierHelmetMat = new THREE.MeshLambertMaterial({ color: 0x1d75ff });
+  private readonly soldierShirtMat = new THREE.MeshLambertMaterial({ color: 0x2d85ff });
+  private readonly soldierGrayMat = new THREE.MeshLambertMaterial({ color: 0x767d87 });
+  private readonly mutantPantsMat = new THREE.MeshLambertMaterial({ color: 0xdf212c });
+  private readonly gruntShirtMat = new THREE.MeshLambertMaterial({ color: 0xd82834 });
+  private readonly bruteArmorMat = new THREE.MeshLambertMaterial({ color: 0x851622 });
+  private readonly darkPantsMat = new THREE.MeshLambertMaterial({ color: 0x1d2433 });
+  private readonly gunMetalMat = new THREE.MeshLambertMaterial({ color: 0x252e3f });
+  private readonly woodStockMat = new THREE.MeshLambertMaterial({ color: 0x8f5327 });
   private readonly muzzleFlashMat = new THREE.MeshBasicMaterial({ color: 0xffe46b, transparent: true, opacity: 0.9 });
   private readonly bulletGoldMat = new THREE.MeshBasicMaterial({ color: 0xffdc55 });
   private readonly bulletCyanMat = new THREE.MeshBasicMaterial({ color: 0x4bf4ff });
@@ -646,21 +723,13 @@ export class BridgeRenderer3D {
   private readonly bulletEnemyOrbMat = new THREE.MeshBasicMaterial({ color: 0xff3050 });
   private readonly sharedMaterials = new Set<THREE.Material>([
     this.shadowMat,
-    this.visorMat,
+    this.vertexLambertMat,
     this.soldierHelmetMat,
     this.soldierShirtMat,
-    this.soldierVestMat,
-    this.soldierBandolierMat,
     this.soldierGrayMat,
-    this.skinMat,
-    this.mutantSkinMat,
-    this.mutantScarMat,
     this.mutantPantsMat,
     this.gruntShirtMat,
     this.bruteArmorMat,
-    this.enemyArmorDarkMat,
-    this.enemyEyeMat,
-    this.enemyCoreMat,
     this.darkPantsMat,
     this.gunMetalMat,
     this.woodStockMat,
@@ -673,10 +742,27 @@ export class BridgeRenderer3D {
   ]);
 
   private readonly tileTextures: Record<string, THREE.CanvasTexture> = {};
+  private readonly tileMaterials: Record<string, THREE.MeshLambertMaterial> = {};
 
   constructor(container: HTMLElement) {
     this.container = container;
     this.metrics = computeResponsiveCameraMetrics(container.clientWidth, container.clientHeight, window.devicePixelRatio || 1);
+
+    this.soldierGeos = this.createSoldierGeometrySet();
+    this.enemyGeoCache = {
+      grunt: this.createEnemyGeometrySet('grunt'),
+      brute: this.createEnemyGeometrySet('brute'),
+      boss: this.createEnemyGeometrySet('boss'),
+    };
+    this.sharedGeometries.add(this.tileGeo);
+    Object.values(this.soldierGeos).forEach((g) => {
+      if (g instanceof THREE.BufferGeometry) this.sharedGeometries.add(g);
+    });
+    (['grunt', 'brute', 'boss'] as const).forEach((kind) => {
+      Object.values(this.enemyGeoCache[kind]).forEach((g) => {
+        if (g instanceof THREE.BufferGeometry) this.sharedGeometries.add(g);
+      });
+    });
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(ENV_PALETTES.ocean_bridge.sky);
@@ -686,15 +772,15 @@ export class BridgeRenderer3D {
 
     try {
       const renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: this.metrics.dpr < 1.5,
         powerPreference: 'high-performance',
         alpha: false,
+        stencil: false,
       });
-      renderer.setPixelRatio(this.metrics.dpr);
+      renderer.setPixelRatio(this.computeRenderDpr());
       renderer.setSize(this.metrics.width, this.metrics.height, false);
       renderer.shadowMap.enabled = false;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMapping = THREE.NoToneMapping;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -737,30 +823,31 @@ export class BridgeRenderer3D {
       depthWrite: false,
       fog: false,
     });
-    this.skyDomeMesh = new THREE.Mesh(new THREE.SphereGeometry(235, 24, 16), this.skyMat);
+    this.skyDomeMesh = new THREE.Mesh(new THREE.SphereGeometry(235, 20, 14), this.skyMat);
+    this.skyDomeMesh.renderOrder = 50;
     this.scene.add(this.skyDomeMesh);
 
     this.celestialGroup = new THREE.Group();
     this.celestialDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(15, 28),
-      new THREE.MeshBasicMaterial({ color: 0xfff0c2, fog: false })
+      new THREE.CircleGeometry(15, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfff0c2, depthWrite: false, fog: false })
     );
+    this.celestialDisc.renderOrder = 51;
     this.celestialRing = new THREE.Mesh(
-      new THREE.TorusGeometry(22, 1.4, 8, 36),
-      new THREE.MeshBasicMaterial({ color: 0x4df3ff, transparent: true, opacity: 0.78, fog: false })
+      new THREE.TorusGeometry(22, 1.4, 6, 32),
+      new THREE.MeshBasicMaterial({ color: 0x4df3ff, transparent: true, opacity: 0.78, depthWrite: false, fog: false })
     );
+    this.celestialRing.renderOrder = 52;
     this.celestialRing.rotation.x = Math.PI * 0.34;
     this.celestialRing.visible = false;
     this.celestialGroup.add(this.celestialDisc, this.celestialRing);
     this.scene.add(this.celestialGroup);
 
     const floorGeo = new THREE.PlaneGeometry(360, 440);
-    this.floorMat = new THREE.MeshStandardMaterial({
+    this.floorMat = new THREE.MeshLambertMaterial({
       map: this.floorTex,
       color: ENV_PALETTES.ocean_bridge.floorColor,
       emissive: ENV_PALETTES.ocean_bridge.floorEmissive,
-      roughness: 0.65,
-      metalness: 0.14,
     });
     this.floorMesh = new THREE.Mesh(floorGeo, this.floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
@@ -812,17 +899,38 @@ export class BridgeRenderer3D {
     return this.metrics;
   }
 
+  public getDrawCalls(): number {
+    return this.renderer?.info.render.calls ?? 0;
+  }
+
+  private computeRenderDpr(): number {
+    return Math.max(1, Math.min(1.5, this.metrics.dpr * this.adaptiveDprScale));
+  }
+
   public resize(): void {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.metrics = computeResponsiveCameraMetrics(w, h, window.devicePixelRatio || 1);
+    const renderDpr = this.computeRenderDpr();
+
+    if (
+      this.lastAppliedWidth === this.metrics.width &&
+      this.lastAppliedHeight === this.metrics.height &&
+      Math.abs(this.lastAppliedDpr - renderDpr) < 0.02
+    ) {
+      return;
+    }
+
+    this.lastAppliedWidth = this.metrics.width;
+    this.lastAppliedHeight = this.metrics.height;
+    this.lastAppliedDpr = renderDpr;
 
     this.camera.fov = this.metrics.fovDeg;
     this.camera.aspect = this.metrics.aspect;
     this.camera.updateProjectionMatrix();
 
     if (this.renderer) {
-      this.renderer.setPixelRatio(this.metrics.dpr);
+      this.renderer.setPixelRatio(renderDpr);
       this.renderer.setSize(this.metrics.width, this.metrics.height, false);
     } else if (this.fallbackCanvas) {
       this.fallbackCanvas.width = Math.round(this.metrics.width * this.metrics.dpr);
@@ -832,12 +940,25 @@ export class BridgeRenderer3D {
 
   public render(state: Readonly<SimulationState>): void {
     const now = performance.now();
-    const frameDt = Math.min(0.05, Math.max(0.001, (now - this.lastRenderTime) / 1000));
+    const rawMs = Math.max(0.5, now - this.lastRenderTime);
+    const frameDt = Math.min(0.05, rawMs / 1000);
     this.lastRenderTime = now;
 
     if (!this.renderer && this.fallbackCanvas) {
       this.renderFallback25D(state);
       return;
+    }
+
+    // Dynamic resolution scaling only when device stays slow (> 22ms) to prevent FPS drops
+    if (rawMs < 150) {
+      this.avgFrameMs = this.avgFrameMs * 0.92 + rawMs * 0.08;
+      if (this.avgFrameMs > 22 && this.adaptiveDprScale > 0.72) {
+        this.adaptiveDprScale = Math.max(0.72, Number((this.adaptiveDprScale - 0.08).toFixed(2)));
+        this.resize();
+      } else if (this.avgFrameMs < 13 && this.adaptiveDprScale < 1 && this.metrics.dpr > 1) {
+        this.adaptiveDprScale = Math.min(1, Number((this.adaptiveDprScale + 0.06).toFixed(2)));
+        this.resize();
+      }
     }
 
     const stageKey = `${state.stage}:${state.environment}:${state.pathLayout}`;
@@ -873,11 +994,11 @@ export class BridgeRenderer3D {
 
     this.updateSquadVisuals(state);
     this.updateTilesVisuals(state.tiles, state.squadZ);
-    this.updateGatesVisuals(state.gates);
-    this.updateMathGatesVisuals(state.mathGates);
-    this.updateBarrelsVisuals(state.barrels);
-    this.updatePedestalsVisuals(state.pedestals, state.elapsed);
-    this.updateObstaclesVisuals(state.obstacles, state.elapsed);
+    this.updateGatesVisuals(state.gates, state.squadZ);
+    this.updateMathGatesVisuals(state.mathGates, state.squadZ);
+    this.updateBarrelsVisuals(state.barrels, state.squadZ);
+    this.updatePedestalsVisuals(state.pedestals, state.elapsed, state.squadZ);
+    this.updateObstaclesVisuals(state.obstacles, state.elapsed, state.squadZ);
     this.updateEnemiesVisuals(state.enemies, state.squadX, state.squadZ);
     this.updateBossTelegraphs(state.enemies);
     this.updateProjectilesVisuals(state);
@@ -935,6 +1056,9 @@ export class BridgeRenderer3D {
     this.skyMat.dispose();
     this.ambientMoteMat.dispose();
     this.sharedMaterials.forEach((m) => m.dispose());
+    this.sharedGeometries.forEach((g) => g.dispose());
+    Object.values(this.tileMaterials).forEach((m) => m.dispose());
+    Object.values(this.tileTextures).forEach((t) => t.dispose());
     this.renderer?.dispose();
     if (this.renderer && this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
@@ -942,25 +1066,94 @@ export class BridgeRenderer3D {
     if (this.fallbackCanvas && this.fallbackCanvas.parentNode === this.container) {
       this.container.removeChild(this.fallbackCanvas);
     }
-    Object.values(this.tileTextures).forEach((t) => t.dispose());
   }
 
   private initPools(): void {
-    for (let i = 0; i < 48; i++) {
-      const rig = this.createSoldierRig();
-      rig.group.visible = false;
-      this.dynamicRoot.add(rig.group);
-      this.soldierPool.push(rig);
-    }
+    const sg = this.soldierGeos;
+    this.soldierBodyInst = new THREE.InstancedMesh(sg.bodyGeo, this.vertexLambertMat, 48);
+    this.soldierBodyInst.frustumCulled = false;
+    this.soldierBodyInst.count = 0;
+
+    this.soldierLeftLegInst = new THREE.InstancedMesh(sg.legGeo, this.darkPantsMat, 48);
+    this.soldierLeftLegInst.frustumCulled = false;
+    this.soldierLeftLegInst.count = 0;
+
+    this.soldierRightLegInst = new THREE.InstancedMesh(sg.legGeo, this.darkPantsMat, 48);
+    this.soldierRightLegInst.frustumCulled = false;
+    this.soldierRightLegInst.count = 0;
+
+    this.soldierArmorInst = new THREE.InstancedMesh(sg.armorGeo, this.vertexLambertMat, 48);
+    this.soldierArmorInst.frustumCulled = false;
+    this.soldierArmorInst.count = 0;
+
+    this.soldierMinigunInst = new THREE.InstancedMesh(sg.minigunGeo, this.gunMetalMat, 48);
+    this.soldierMinigunInst.frustumCulled = false;
+    this.soldierMinigunInst.count = 0;
+
+    this.soldierMuzzleInst = new THREE.InstancedMesh(sg.muzzleGeo, this.muzzleFlashMat, 12);
+    this.soldierMuzzleInst.frustumCulled = false;
+    this.soldierMuzzleInst.count = 0;
+
+    this.dynamicRoot.add(
+      this.soldierBodyInst,
+      this.soldierLeftLegInst,
+      this.soldierRightLegInst,
+      this.soldierArmorInst,
+      this.soldierMinigunInst,
+      this.soldierMuzzleInst
+    );
+
+    const gg = this.enemyGeoCache.grunt;
+    const MAX_GRUNTS = 72;
+    this.gruntBodyInst = new THREE.InstancedMesh(gg.bodyGeo, this.vertexLambertMat, MAX_GRUNTS);
+    this.gruntBodyInst.frustumCulled = false;
+    this.gruntBodyInst.count = 0;
+
+    this.gruntShadowInst = new THREE.InstancedMesh(gg.shadowGeo, this.shadowMat, MAX_GRUNTS);
+    this.gruntShadowInst.frustumCulled = false;
+    this.gruntShadowInst.count = 0;
+
+    this.gruntLeftArmInst = new THREE.InstancedMesh(gg.leftArmGeo, this.gruntShirtMat, MAX_GRUNTS);
+    this.gruntLeftArmInst.frustumCulled = false;
+    this.gruntLeftArmInst.count = 0;
+
+    this.gruntRightArmInst = new THREE.InstancedMesh(gg.rightArmGeo, this.vertexLambertMat, MAX_GRUNTS);
+    this.gruntRightArmInst.frustumCulled = false;
+    this.gruntRightArmInst.count = 0;
+
+    this.gruntLeftLegInst = new THREE.InstancedMesh(gg.legGeo, this.darkPantsMat, MAX_GRUNTS);
+    this.gruntLeftLegInst.frustumCulled = false;
+    this.gruntLeftLegInst.count = 0;
+
+    this.gruntRightLegInst = new THREE.InstancedMesh(gg.legGeo, this.darkPantsMat, MAX_GRUNTS);
+    this.gruntRightLegInst.frustumCulled = false;
+    this.gruntRightLegInst.count = 0;
+
+    this.dynamicRoot.add(
+      this.gruntBodyInst,
+      this.gruntShadowInst,
+      this.gruntLeftArmInst,
+      this.gruntRightArmInst,
+      this.gruntLeftLegInst,
+      this.gruntRightLegInst
+    );
 
     const bulletGeo = new THREE.CapsuleGeometry(0.08, 0.36, 4, 6);
     bulletGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 195; i++) {
-      const mesh = new THREE.Mesh(bulletGeo, this.bulletGoldMat);
-      mesh.visible = false;
-      this.dynamicRoot.add(mesh);
-      this.bulletPool.push(mesh);
-    }
+    this.sharedGeometries.add(bulletGeo);
+
+    const makeBulletInst = (mat: THREE.Material, cap: number): THREE.InstancedMesh => {
+      const inst = new THREE.InstancedMesh(bulletGeo, mat, cap);
+      inst.frustumCulled = false;
+      inst.count = 0;
+      this.dynamicRoot.add(inst);
+      return inst;
+    };
+    this.bulletGoldInst = makeBulletInst(this.bulletGoldMat, 195);
+    this.bulletCyanInst = makeBulletInst(this.bulletCyanMat, 195);
+    this.bulletShellInst = makeBulletInst(this.bulletShellMat, 24);
+    this.bulletDroneInst = makeBulletInst(this.bulletDroneMat, 48);
+    this.bulletEnemyOrbInst = makeBulletInst(this.bulletEnemyOrbMat, 32);
 
     for (let i = 0; i < 28; i++) {
       const canvas = document.createElement('canvas');
@@ -976,32 +1169,29 @@ export class BridgeRenderer3D {
       this.popupPool.push({ sprite, canvas, tex, lastText: '' });
     }
 
-    const swRingGeo = new THREE.RingGeometry(0.45, 1.0, 24);
-    const spikeGeo = new THREE.ConeGeometry(0.22, 0.9, 4);
-    spikeGeo.rotateX(Math.PI / 2);
     for (let i = 0; i < 8; i++) {
-      const group = new THREE.Group();
-      const ringMat = new THREE.MeshBasicMaterial({
+      const ringPart = new THREE.RingGeometry(0.45, 1.0, 20);
+      ringPart.rotateX(-Math.PI / 2);
+      const swParts: THREE.BufferGeometry[] = [ringPart];
+      for (let s = 0; s < 12; s++) {
+        const ang = (s / 12) * Math.PI * 2;
+        const spike = new THREE.ConeGeometry(0.22, 0.9, 4);
+        spike.rotateX(Math.PI / 2);
+        spike.rotateY(-ang + Math.PI / 2);
+        spike.translate(Math.cos(ang) * 0.95, 0.05, Math.sin(ang) * 0.95);
+        swParts.push(spike);
+      }
+      const swGeo = mergeParts(swParts);
+      const swMat = new THREE.MeshBasicMaterial({
         color: 0xff2424,
         transparent: true,
         opacity: 0.92,
         side: THREE.DoubleSide,
       });
-      const ring = new THREE.Mesh(swRingGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      group.add(ring);
-
-      for (let s = 0; s < 12; s++) {
-        const ang = (s / 12) * Math.PI * 2;
-        const spike = new THREE.Mesh(spikeGeo, ringMat);
-        spike.position.set(Math.cos(ang) * 0.95, 0.05, Math.sin(ang) * 0.95);
-        spike.rotation.y = -ang + Math.PI / 2;
-        group.add(spike);
-      }
-
-      group.visible = false;
-      this.dynamicRoot.add(group);
-      this.shockwavePool.push(group);
+      const swMesh = new THREE.Mesh(swGeo, swMat);
+      swMesh.visible = false;
+      this.dynamicRoot.add(swMesh);
+      this.shockwavePool.push(swMesh);
     }
 
     const outerTeleGeo = new THREE.RingGeometry(2.6, 2.9, 32);
@@ -1025,6 +1215,7 @@ export class BridgeRenderer3D {
     }
 
     const shardGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+    this.sharedGeometries.add(shardGeo);
     for (let i = 0; i < 72; i++) {
       const mesh = new THREE.Mesh(shardGeo, new THREE.MeshBasicMaterial({ color: 0xffd54a }));
       mesh.visible = false;
@@ -1033,11 +1224,12 @@ export class BridgeRenderer3D {
     }
 
     const moteGeo = new THREE.OctahedronGeometry(0.11, 0);
+    this.sharedGeometries.add(moteGeo);
+    this.ambientMotesMesh = new THREE.InstancedMesh(moteGeo, this.ambientMoteMat, 40);
+    this.ambientMotesMesh.frustumCulled = false;
+    this.dynamicRoot.add(this.ambientMotesMesh);
     for (let i = 0; i < 40; i++) {
-      const mesh = new THREE.Mesh(moteGeo, this.ambientMoteMat);
-      this.dynamicRoot.add(mesh);
       this.ambientPool.push({
-        mesh,
         ox: ((i * 53) % 24) - 12,
         oy: 1.2 + ((i * 19) % 8),
         oz: -((i * 29) % 58),
@@ -1051,7 +1243,9 @@ export class BridgeRenderer3D {
     this.stageRoot.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
+        if (mesh.geometry && !this.sharedGeometries.has(mesh.geometry)) {
+          mesh.geometry.dispose();
+        }
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
           if (m && !this.sharedMaterials.has(m)) {
@@ -1061,7 +1255,15 @@ export class BridgeRenderer3D {
       }
     });
     this.stageRoot.clear();
-    this.tileMeshes.clear();
+    this.tileInstMeshes.clear();
+    this.tileGroups.clear();
+    this.gruntDeathBursts.clear();
+    this.gruntBodyInst.count = 0;
+    this.gruntShadowInst.count = 0;
+    this.gruntLeftArmInst.count = 0;
+    this.gruntRightArmInst.count = 0;
+    this.gruntLeftLegInst.count = 0;
+    this.gruntRightLegInst.count = 0;
     this.gateVisuals.forEach((g) => g.badge.texture.dispose());
     this.gateVisuals.clear();
     this.mathGateVisuals.forEach((g) => g.badge.texture.dispose());
@@ -1122,9 +1324,9 @@ export class BridgeRenderer3D {
     const bridgeCenterX = (BRIDGE_MIN_X + BRIDGE_MAX_X) / 2;
     const bridgeWidth = BRIDGE_MAX_X - BRIDGE_MIN_X;
 
-    // Base structural deck
+    // Base structural deck (fast Lambert shading on huge structural planes)
     const deckGeo = new THREE.BoxGeometry(bridgeWidth + 0.9, 1.3, totalLen);
-    const deckMat = new THREE.MeshStandardMaterial({ color: pal.deckColor, roughness: 0.8 });
+    const deckMat = new THREE.MeshLambertMaterial({ color: pal.deckColor });
     const deck = new THREE.Mesh(deckGeo, deckMat);
     deck.position.set(bridgeCenterX, -0.66, -totalLen / 2 + 12);
     this.stageRoot.add(deck);
@@ -1132,7 +1334,7 @@ export class BridgeRenderer3D {
     // Full-width road surface beneath layout tracks (repeat scaled to bridge length)
     this.roadTex.repeat.set(1, Math.max(34, Math.round(totalLen / 8.2)));
     const roadGeo = new THREE.PlaneGeometry(bridgeWidth, totalLen);
-    const roadMat = new THREE.MeshStandardMaterial({ map: this.roadTex, roughness: 0.85 });
+    const roadMat = new THREE.MeshLambertMaterial({ map: this.roadTex });
     const roadPlane = new THREE.Mesh(roadGeo, roadMat);
     roadPlane.rotation.x = -Math.PI / 2;
     roadPlane.position.set(bridgeCenterX, 0.014, -totalLen / 2 + 12);
@@ -1143,9 +1345,8 @@ export class BridgeRenderer3D {
       const segLen = Math.abs(seg.zStart - seg.zEnd);
       const midZ = (seg.zStart + seg.zEnd) / 2;
       const tGeo = new THREE.PlaneGeometry(1.24, segLen);
-      const tMat = new THREE.MeshStandardMaterial({
+      const tMat = new THREE.MeshLambertMaterial({
         color: TRACK_COLORS[seg.track].deckHex,
-        roughness: 0.45,
       });
       const strip = new THREE.Mesh(tGeo, tMat);
       strip.rotation.x = -Math.PI / 2;
@@ -1165,7 +1366,7 @@ export class BridgeRenderer3D {
 
     // Batched support piers / pillars
     const pierGeo = new THREE.BoxGeometry(bridgeWidth + 0.2, 5.0, 2.2);
-    const pierMat = new THREE.MeshStandardMaterial({ color: pal.deckColor, roughness: 0.88 });
+    const pierMat = new THREE.MeshLambertMaterial({ color: pal.deckColor });
     const pierZs: number[] = [];
     for (let z = -10; z > -(state.stageLength + 25); z -= 36) pierZs.push(z);
     const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, pierZs.length);
@@ -1181,7 +1382,7 @@ export class BridgeRenderer3D {
     this.buildEnvironmentScenery(state.environment, state.stageLength, pal.towerColor);
 
     // Guardrails & batched posts
-    const railMat = new THREE.MeshStandardMaterial({
+    const railMat = new THREE.MeshLambertMaterial({
       color: pal.railColor,
       emissive:
         state.environment === 'cyber_skyway'
@@ -1189,8 +1390,6 @@ export class BridgeRenderer3D {
           : state.environment === 'void_citadel'
             ? 0x4a1070
             : 0x000000,
-      metalness: 0.55,
-      roughness: 0.35,
     });
     const topRailGeo = new THREE.BoxGeometry(0.24, 0.16, totalLen);
     const midRailGeo = new THREE.BoxGeometry(0.18, 0.12, totalLen);
@@ -1221,8 +1420,8 @@ export class BridgeRenderer3D {
     }
     this.stageRoot.add(postInst);
 
-    // Overhead bridge/skyway arches with angled suspension cables
-    const towerMat = new THREE.MeshStandardMaterial({
+    // Overhead bridge/skyway arches with merged beams & angled suspension stay cables
+    const towerMat = new THREE.MeshLambertMaterial({
       color: pal.towerColor,
       emissive:
         state.environment === 'cyber_skyway'
@@ -1230,75 +1429,83 @@ export class BridgeRenderer3D {
           : state.environment === 'void_citadel'
             ? 0x3b126e
             : 0x000000,
-      metalness: 0.5,
-      roughness: 0.4,
     });
     const cableMat = new THREE.MeshBasicMaterial({ color: pal.railColor });
-    const towerLegGeo = new THREE.BoxGeometry(0.68, 9.4, 0.78);
-    const towerBeamGeo = new THREE.BoxGeometry(bridgeWidth + 1.6, 0.75, 0.78);
-    const cableGeo = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
     for (let tz = -72; tz > -(state.stageLength - 22); tz -= 82) {
-      const legL = new THREE.Mesh(towerLegGeo, towerMat);
-      legL.position.set(BRIDGE_MIN_X - 0.4, 4.5, tz);
-      const legR = new THREE.Mesh(towerLegGeo, towerMat);
-      legR.position.set(BRIDGE_MAX_X + 0.4, 4.5, tz);
-      const beam = new THREE.Mesh(towerBeamGeo, towerMat);
-      beam.position.set(bridgeCenterX, 8.9, tz);
+      const legL = new THREE.BoxGeometry(0.68, 9.4, 0.78);
+      legL.translate(BRIDGE_MIN_X - 0.4, 4.5, tz);
+      const legR = new THREE.BoxGeometry(0.68, 9.4, 0.78);
+      legR.translate(BRIDGE_MAX_X + 0.4, 4.5, tz);
+      const beam = new THREE.BoxGeometry(bridgeWidth + 1.6, 0.75, 0.78);
+      beam.translate(bridgeCenterX, 8.9, tz);
+      this.stageRoot.add(new THREE.Mesh(mergeParts([legL, legR, beam]), towerMat));
 
-      // Forward/backward diagonal suspension stay cables
+      const cableParts: THREE.BufferGeometry[] = [];
       for (const cableZDir of [-1, 1]) {
-        const cabL = new THREE.Mesh(cableGeo, cableMat);
-        cabL.position.set(BRIDGE_MIN_X - 0.3, 4.6, tz + cableZDir * 5.2);
-        cabL.rotation.x = cableZDir * 0.85;
-        const cabR = new THREE.Mesh(cableGeo, cableMat);
-        cabR.position.set(BRIDGE_MAX_X + 0.3, 4.6, tz + cableZDir * 5.2);
-        cabR.rotation.x = cableZDir * 0.85;
-        this.stageRoot.add(cabL, cabR);
+        const cabL = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
+        cabL.rotateX(cableZDir * 0.85);
+        cabL.translate(BRIDGE_MIN_X - 0.3, 4.6, tz + cableZDir * 5.2);
+        const cabR = new THREE.CylinderGeometry(0.055, 0.055, 13.5, 5);
+        cabR.rotateX(cableZDir * 0.85);
+        cabR.translate(BRIDGE_MAX_X + 0.3, 4.6, tz + cableZDir * 5.2);
+        cableParts.push(cabL, cabR);
       }
-
-      this.stageRoot.add(legL, legR, beam);
+      this.stageRoot.add(new THREE.Mesh(mergeParts(cableParts), cableMat));
     }
 
-    // Finish Arch & Golden Treasure Chest
-    const archGroup = new THREE.Group();
-    archGroup.position.set(bridgeCenterX, 0, -state.stageLength);
-    const pillarGeo = new THREE.BoxGeometry(0.9, 5.5, 0.9);
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc836, metalness: 0.55, roughness: 0.26 });
-    const leftArchP = new THREE.Mesh(pillarGeo, goldMat);
-    leftArchP.position.set(-4.3, 2.75, 0);
-    const rightArchP = new THREE.Mesh(pillarGeo, goldMat);
-    rightArchP.position.set(4.3, 2.75, 0);
-    const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.95, 0.95), goldMat);
-    crossBeam.position.set(0, 5.5, 0);
-    const chestBox = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.55, 1.7), goldMat);
-    chestBox.position.set(0, 0.78, -2.5);
-    archGroup.add(leftArchP, rightArchP, crossBeam, chestBox);
-    this.stageRoot.add(archGroup);
+    // Finish Arch & Golden Treasure Chest (merged single mesh)
+    const goldMat = new THREE.MeshLambertMaterial({ color: 0xffc836 });
+    const leftArchP = new THREE.BoxGeometry(0.9, 5.5, 0.9);
+    leftArchP.translate(bridgeCenterX - 4.3, 2.75, -state.stageLength);
+    const rightArchP = new THREE.BoxGeometry(0.9, 5.5, 0.9);
+    rightArchP.translate(bridgeCenterX + 4.3, 2.75, -state.stageLength);
+    const crossBeam = new THREE.BoxGeometry(9.6, 0.95, 0.95);
+    crossBeam.translate(bridgeCenterX, 5.5, -state.stageLength);
+    const chestBox = new THREE.BoxGeometry(2.6, 1.55, 1.7);
+    chestBox.translate(bridgeCenterX, 0.78, -state.stageLength - 2.5);
+    this.stageRoot.add(new THREE.Mesh(mergeParts([leftArchP, rightArchP, crossBeam, chestBox]), goldMat));
 
-    const tileGeo = new THREE.BoxGeometry(1.12, 0.16, 1.9);
+    // Batch all tiles into <= 6 InstancedMeshes by track & bonus value
     for (const tile of state.tiles) {
       const key = `${tile.track}_${tile.bonus}`;
+      let list = this.tileGroups.get(key);
+      if (!list) {
+        list = [];
+        this.tileGroups.set(key, list);
+      }
+      list.push(tile);
+    }
+    this.tileGroups.forEach((groupTiles, key) => {
+      const sample = groupTiles[0]!;
       if (!this.tileTextures[key]) {
         this.tileTextures[key] = createNumberTexture(
-          `+${tile.bonus}`,
-          TRACK_COLORS[tile.track].tileHex,
+          `+${sample.bonus}`,
+          TRACK_COLORS[sample.track].tileHex,
           '#ffffff',
           '#ffffff'
         );
       }
-      const mat = new THREE.MeshStandardMaterial({ map: this.tileTextures[key], roughness: 0.35 });
-      const mesh = new THREE.Mesh(tileGeo, mat);
-      mesh.position.set(tile.x, 0.09, tile.z);
-      this.stageRoot.add(mesh);
-      this.tileMeshes.set(tile.id, mesh);
-    }
+      if (!this.tileMaterials[key]) {
+        const mat = new THREE.MeshLambertMaterial({ map: this.tileTextures[key] });
+        this.tileMaterials[key] = mat;
+        this.sharedMaterials.add(mat);
+      }
+      const inst = new THREE.InstancedMesh(this.tileGeo, this.tileMaterials[key], groupTiles.length);
+      inst.frustumCulled = false;
+      this.stageRoot.add(inst);
+      this.tileInstMeshes.set(key, inst);
+    });
 
     for (const gate of state.gates) this.createGateVisual(gate);
     for (const mg of state.mathGates) this.createMathGateVisual(mg);
     for (const barrel of state.barrels) this.createBarrelVisual(barrel);
     for (const ped of state.pedestals) this.createPedestalVisual(ped);
     for (const obs of state.obstacles) this.createObstacleVisual(obs);
-    for (const enemy of state.enemies) this.createEnemyVisual(enemy);
+    for (const enemy of state.enemies) {
+      if (enemy.kind !== 'grunt') {
+        this.createEnemyVisual(enemy);
+      }
+    }
   }
 
   private buildEnvironmentScenery(env: StageEnvironment, stageLength: number, baseColor: number): void {
@@ -1307,7 +1514,7 @@ export class BridgeRenderer3D {
 
     if (env === 'ocean_bridge') {
       const rockGeo = new THREE.CylinderGeometry(1.4, 3.2, 6.2, 7);
-      const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b5875, roughness: 0.85 });
+      const rockMat = new THREE.MeshLambertMaterial({ color: 0x3b5875 });
       const beaconGeo = new THREE.CylinderGeometry(0.42, 0.55, 2.2, 8);
       const beaconMat = new THREE.MeshBasicMaterial({ color: 0x62e8ff });
       const rocks = new THREE.InstancedMesh(rockGeo, rockMat, count);
@@ -1333,9 +1540,9 @@ export class BridgeRenderer3D {
 
     if (env === 'desert_canyon') {
       const mesaGeo = new THREE.CylinderGeometry(2.2, 4.4, 9.5, 7);
-      const mesaMat = new THREE.MeshStandardMaterial({ color: 0xa6582e, roughness: 0.9 });
+      const mesaMat = new THREE.MeshLambertMaterial({ color: 0xa6582e });
       const capGeo = new THREE.CylinderGeometry(2.6, 2.3, 1.4, 7);
-      const capMat = new THREE.MeshStandardMaterial({ color: 0xd47d44, roughness: 0.88 });
+      const capMat = new THREE.MeshLambertMaterial({ color: 0xd47d44 });
       const inst = new THREE.InstancedMesh(mesaGeo, mesaMat, count);
       const caps = new THREE.InstancedMesh(capGeo, capMat, count);
       for (let i = 0; i < count; i++) {
@@ -1356,7 +1563,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, caps);
     } else if (env === 'toxic_swamp') {
       const vatGeo = new THREE.CylinderGeometry(1.5, 1.8, 5.5, 8);
-      const vatMat = new THREE.MeshStandardMaterial({ color: 0x2c4732, emissive: 0x103314, roughness: 0.65 });
+      const vatMat = new THREE.MeshLambertMaterial({ color: 0x2c4732, emissive: 0x103314 });
       const domeGeo = new THREE.SphereGeometry(1.35, 10, 6);
       const domeMat = new THREE.MeshBasicMaterial({ color: 0x5eff72 });
       const inst = new THREE.InstancedMesh(vatGeo, vatMat, count);
@@ -1379,7 +1586,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, domes);
     } else if (env === 'sunset_viaduct') {
       const lampGeo = new THREE.CylinderGeometry(0.28, 0.38, 10, 6);
-      const lampMat = new THREE.MeshStandardMaterial({ color: 0x452d4f, roughness: 0.5 });
+      const lampMat = new THREE.MeshLambertMaterial({ color: 0x452d4f });
       const bulbGeo = new THREE.SphereGeometry(0.65, 8, 6);
       const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffb347 });
       const inst = new THREE.InstancedMesh(lampGeo, lampMat, count);
@@ -1400,7 +1607,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, bulbs);
     } else if (env === 'lava_canyon') {
       const spireGeo = new THREE.ConeGeometry(2.8, 12, 5);
-      const spireMat = new THREE.MeshStandardMaterial({ color: 0x381c1a, roughness: 0.92 });
+      const spireMat = new THREE.MeshLambertMaterial({ color: 0x381c1a });
       const coreGeo = new THREE.CylinderGeometry(1.1, 1.8, 3.0, 6);
       const coreMat = new THREE.MeshBasicMaterial({ color: 0xff5e1a });
       const inst = new THREE.InstancedMesh(spireGeo, spireMat, count);
@@ -1422,7 +1629,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, cores);
     } else if (env === 'cyber_skyway') {
       const blockGeo = new THREE.BoxGeometry(3.2, 16, 3.2);
-      const blockMat = new THREE.MeshStandardMaterial({ color: baseColor, emissive: 0x0d2d61, roughness: 0.35 });
+      const blockMat = new THREE.MeshLambertMaterial({ color: baseColor, emissive: 0x0d2d61 });
       const crownGeo = new THREE.BoxGeometry(3.45, 0.65, 3.45);
       const crownMat = new THREE.MeshBasicMaterial({ color: 0x36f2ff });
       const inst = new THREE.InstancedMesh(blockGeo, blockMat, count);
@@ -1445,7 +1652,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, crowns);
     } else if (env === 'void_citadel') {
       const obeliskGeo = new THREE.ConeGeometry(2.4, 15, 4);
-      const obeliskMat = new THREE.MeshStandardMaterial({ color: 0x220c3b, emissive: 0x4b1280, roughness: 0.3 });
+      const obeliskMat = new THREE.MeshLambertMaterial({ color: 0x220c3b, emissive: 0x4b1280 });
       const crystalGeo = new THREE.OctahedronGeometry(1.15, 0);
       const crystalMat = new THREE.MeshBasicMaterial({ color: 0xe45cff });
       const inst = new THREE.InstancedMesh(obeliskGeo, obeliskMat, count);
@@ -1469,7 +1676,7 @@ export class BridgeRenderer3D {
       this.stageRoot.add(inst, crystals);
     } else if (env === 'arctic_glacier') {
       const bergGeo = new THREE.ConeGeometry(3.4, 10.5, 4);
-      const bergMat = new THREE.MeshStandardMaterial({ color: 0xbfe9ff, emissive: 0x164a70, roughness: 0.25 });
+      const bergMat = new THREE.MeshLambertMaterial({ color: 0xbfe9ff, emissive: 0x164a70 });
       const shardGeo = new THREE.ConeGeometry(1.6, 13, 4);
       const shardMat = new THREE.MeshBasicMaterial({ color: 0x85e8ff, transparent: true, opacity: 0.78 });
       const inst = new THREE.InstancedMesh(bergGeo, bergMat, count);
@@ -1494,138 +1701,116 @@ export class BridgeRenderer3D {
     }
   }
 
-  private createSoldierRig(): SoldierRig {
-    const group = new THREE.Group();
+  private createSoldierGeometrySet(): SoldierGeometrySet {
+    const torso = paintPart(new THREE.CapsuleGeometry(0.18, 0.3, 2, 6), 0x2d85ff);
+    torso.translate(0, 0.68, 0);
+    const leftArm = paintPart(new THREE.CapsuleGeometry(0.06, 0.24, 2, 5), 0x2d85ff);
+    leftArm.rotateX(0.85);
+    leftArm.translate(-0.24, 0.68, -0.1);
+    const rightArm = paintPart(new THREE.CapsuleGeometry(0.06, 0.24, 2, 5), 0x2d85ff);
+    rightArm.rotateX(1.05);
+    rightArm.translate(0.24, 0.68, -0.12);
 
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.3, 2, 6), this.soldierShirtMat);
-    torso.position.y = 0.68;
-
-    const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, 0.16), this.soldierVestMat);
-    backpack.position.set(0, 0.72, 0.21);
-
-    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.4, 0.3), this.soldierVestMat);
-    vest.position.y = 0.69;
-    vest.visible = false;
-
-    const bandolier = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.1, 0.33), this.soldierBandolierMat);
-    bandolier.position.y = 0.72;
-    bandolier.rotation.z = 0.42;
-    bandolier.visible = false;
-
-    const padGeo = new THREE.BoxGeometry(0.14, 0.14, 0.18);
-    const padL = new THREE.Mesh(padGeo, this.soldierHelmetMat);
-    padL.position.set(-0.24, 0.82, 0);
-    const padR = new THREE.Mesh(padGeo, this.soldierHelmetMat);
-    padR.position.set(0.24, 0.82, 0);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.165, 8, 6), this.skinMat);
-    head.position.y = 1.07;
-
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.12), this.visorMat);
-    visor.position.set(0, 1.08, -0.12);
-
-    const helmet = new THREE.Mesh(
+    const helmetDome = paintPart(
       new THREE.SphereGeometry(0.195, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      this.soldierHelmetMat
+      0x1d75ff
     );
-    helmet.position.y = 1.09;
+    helmetDome.translate(0, 1.09, 0);
+    const helmetRim = paintPart(new THREE.CylinderGeometry(0.21, 0.22, 0.04, 8), 0x1d75ff);
+    helmetRim.translate(0, 1.09, -0.02);
+    const padL = paintPart(new THREE.BoxGeometry(0.14, 0.14, 0.18), 0x1d75ff);
+    padL.translate(-0.24, 0.82, 0);
+    const padR = paintPart(new THREE.BoxGeometry(0.14, 0.14, 0.18), 0x1d75ff);
+    padR.translate(0.24, 0.82, 0);
 
-    const helmetRim = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.22, 0.04, 8), this.soldierHelmetMat);
-    helmetRim.position.set(0, 1.09, -0.02);
+    const backpack = paintPart(new THREE.BoxGeometry(0.28, 0.32, 0.16), 0x15284c);
+    backpack.translate(0, 0.72, 0.21);
 
-    const armGeo = new THREE.CapsuleGeometry(0.06, 0.24, 2, 5);
-    const leftArm = new THREE.Mesh(armGeo, this.soldierShirtMat);
-    leftArm.position.set(-0.24, 0.68, -0.1);
-    leftArm.rotation.x = 0.85;
-    const rightArm = new THREE.Mesh(armGeo, this.soldierShirtMat);
-    rightArm.position.set(0.24, 0.68, -0.12);
-    rightArm.rotation.x = 1.05;
+    const head = paintPart(new THREE.SphereGeometry(0.165, 8, 6), 0xf4c39e);
+    head.translate(0, 1.07, 0);
 
-    const rifleGroup = new THREE.Group();
-    rifleGroup.position.set(0.19, 0.69, -0.34);
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.44), this.gunMetalMat);
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.08), this.gunMetalMat);
-    mag.position.set(0, -0.09, -0.06);
-    mag.rotation.x = 0.25;
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.18), this.woodStockMat);
-    stock.position.set(0, -0.02, 0.25);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.03, 0.34, 6), this.gunMetalMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.02, -0.32);
+    const visor = paintPart(new THREE.BoxGeometry(0.22, 0.08, 0.12), 0x0d192e);
+    visor.translate(0, 1.08, -0.12);
 
-    const minigunBarrels = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.48, 6), this.gunMetalMat);
-    minigunBarrels.rotation.x = Math.PI / 2;
-    minigunBarrels.position.set(0, 0, -0.3);
-    minigunBarrels.visible = false;
+    const receiver = paintPart(new THREE.BoxGeometry(0.09, 0.11, 0.44), 0x252e3f);
+    receiver.translate(0.19, 0.69, -0.34);
+    const mag = paintPart(new THREE.BoxGeometry(0.055, 0.14, 0.08), 0x252e3f);
+    mag.rotateX(0.25);
+    mag.translate(0.19, 0.6, -0.4);
+    const barrel = paintPart(new THREE.CylinderGeometry(0.028, 0.03, 0.34, 6), 0x252e3f);
+    barrel.rotateX(Math.PI / 2);
+    barrel.translate(0.19, 0.71, -0.66);
+    const stock = paintPart(new THREE.BoxGeometry(0.07, 0.09, 0.18), 0x8f5327);
+    stock.translate(0.19, 0.67, -0.09);
 
-    const muzzleFlash = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.28, 5), this.muzzleFlashMat);
-    muzzleFlash.rotation.x = -Math.PI / 2;
-    muzzleFlash.position.set(0, 0.01, -0.58);
-    muzzleFlash.visible = false;
-
-    rifleGroup.add(receiver, mag, stock, barrel, minigunBarrels, muzzleFlash);
-
-    const legGeo = new THREE.CapsuleGeometry(0.068, 0.26, 2, 5);
-    const leftLeg = new THREE.Mesh(legGeo, this.darkPantsMat);
-    leftLeg.position.set(-0.1, 0.22, 0);
-    const rightLeg = new THREE.Mesh(legGeo, this.darkPantsMat);
-    rightLeg.position.set(0.1, 0.22, 0);
-
-    group.add(
+    const bodyGeo = mergeParts([
       torso,
-      backpack,
-      vest,
-      bandolier,
+      leftArm,
+      rightArm,
+      helmetDome,
+      helmetRim,
       padL,
       padR,
+      backpack,
       head,
       visor,
-      helmet,
-      helmetRim,
-      leftArm,
-      rightArm,
-      rifleGroup,
-      leftLeg,
-      rightLeg
-    );
+      receiver,
+      mag,
+      barrel,
+      stock,
+    ]);
+
+    const vest = paintPart(new THREE.BoxGeometry(0.42, 0.4, 0.3), 0x15284c);
+    vest.translate(0, 0.69, 0);
+    const bandolier = paintPart(new THREE.BoxGeometry(0.45, 0.1, 0.33), 0xf0ba32);
+    bandolier.rotateZ(0.42);
+    bandolier.translate(0, 0.72, 0);
+    const armorGeo = mergeParts([vest, bandolier]);
+
+    const minigunGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.48, 6);
+    minigunGeo.rotateX(Math.PI / 2);
+
+    const muzzleGeo = new THREE.ConeGeometry(0.12, 0.28, 5);
+    muzzleGeo.rotateX(-Math.PI / 2);
+
+    const legGeo = new THREE.CapsuleGeometry(0.068, 0.26, 2, 5);
+
     return {
-      group,
-      torso,
-      helmet,
-      helmetRim,
-      vest,
-      bandolier,
-      rifleGroup,
-      minigunBarrels,
-      muzzleFlash,
-      leftArm,
-      rightArm,
-      leftLeg,
-      rightLeg,
+      bodyGeo,
+      armorGeo,
+      minigunGeo,
+      muzzleGeo,
+      legGeo,
     };
   }
 
   private createMiniTankModel(): THREE.Group {
     const g = new THREE.Group();
-    const tankBlue = new THREE.MeshStandardMaterial({ color: 0x2079f0, roughness: 0.36, metalness: 0.28 });
-    const treadMat = new THREE.MeshStandardMaterial({ color: 0x1a2130, roughness: 0.78 });
+    const tankBlue = new THREE.MeshLambertMaterial({ color: 0x2079f0 });
+    const treadMat = new THREE.MeshLambertMaterial({ color: 0x1a2130 });
 
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.54, 1.56), tankBlue);
-    hull.position.y = 0.44;
-    const glacis = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.28, 0.45), tankBlue);
-    glacis.position.set(0, 0.36, -0.82);
-    glacis.rotation.x = 0.45;
-    const leftTread = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.4, 1.72), treadMat);
-    leftTread.position.set(-0.62, 0.22, 0);
-    const rightTread = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.4, 1.72), treadMat);
-    rightTread.position.set(0.62, 0.22, 0);
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.52, 0.42, 8), tankBlue);
-    turret.position.set(0, 0.88, 0.05);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.15, 8), this.gunMetalMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.88, -0.78);
+    const hull = new THREE.BoxGeometry(1.2, 0.54, 1.56);
+    hull.translate(0, 0.44, 0);
+    const glacis = new THREE.BoxGeometry(1.16, 0.28, 0.45);
+    glacis.rotateX(0.45);
+    glacis.translate(0, 0.36, -0.82);
+    const turret = new THREE.CylinderGeometry(0.44, 0.52, 0.42, 8);
+    turret.translate(0, 0.88, 0.05);
 
-    g.add(hull, glacis, leftTread, rightTread, turret, barrel);
+    const leftTread = new THREE.BoxGeometry(0.28, 0.4, 1.72);
+    leftTread.translate(-0.62, 0.22, 0);
+    const rightTread = new THREE.BoxGeometry(0.28, 0.4, 1.72);
+    rightTread.translate(0.62, 0.22, 0);
+
+    const barrel = new THREE.CylinderGeometry(0.08, 0.1, 1.15, 8);
+    barrel.rotateX(Math.PI / 2);
+    barrel.translate(0, 0.88, -0.78);
+
+    g.add(
+      new THREE.Mesh(mergeParts([hull, glacis, turret]), tankBlue),
+      new THREE.Mesh(mergeParts([leftTread, rightTread]), treadMat),
+      new THREE.Mesh(barrel, this.gunMetalMat)
+    );
     return g;
   }
 
@@ -1633,7 +1818,7 @@ export class BridgeRenderer3D {
     const g = new THREE.Group();
     const body = new THREE.Mesh(
       new THREE.SphereGeometry(0.32, 8, 6),
-      new THREE.MeshStandardMaterial({ color: 0x3ef5ff, emissive: 0x137b94, roughness: 0.25 })
+      new THREE.MeshLambertMaterial({ color: 0x3ef5ff, emissive: 0x137b94 })
     );
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(0.48, 0.05, 6, 12),
@@ -1648,18 +1833,17 @@ export class BridgeRenderer3D {
     const group = new THREE.Group();
     group.position.set(gate.x, 0, gate.z);
 
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0xc2cde0, metalness: 0.5, roughness: 0.35 });
-    const postL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.7, 0.34), frameMat);
-    postL.position.set(-gate.width * 0.48, 0.85, 0);
-    const postR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.7, 0.34), frameMat);
-    postR.position.set(gate.width * 0.48, 0.85, 0);
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0xc2cde0 });
+    const postL = new THREE.BoxGeometry(0.14, 1.7, 0.34);
+    postL.translate(-gate.width * 0.48, 0.85, 0);
+    const postR = new THREE.BoxGeometry(0.14, 1.7, 0.34);
+    postR.translate(gate.width * 0.48, 0.85, 0);
+    const postsMesh = new THREE.Mesh(mergeParts([postL, postR]), frameMat);
 
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshLambertMaterial({
       color: TRACK_COLORS[gate.track].gateHex,
       transparent: true,
       opacity: 0.82,
-      roughness: 0.25,
-      metalness: 0.35,
     });
     const panel = new THREE.Mesh(new THREE.BoxGeometry(gate.width * 0.92, 1.5, 0.22), mat);
     panel.position.y = 0.8;
@@ -1668,20 +1852,21 @@ export class BridgeRenderer3D {
     badge.sprite.position.set(0, 2.05, 0);
     badge.sprite.scale.set(1.55, 0.74, 1);
 
-    group.add(postL, postR, panel, badge.sprite);
+    group.add(postsMesh, panel, badge.sprite);
     this.stageRoot.add(group);
-    this.gateVisuals.set(gate.id, { group, panel, badge });
+    this.gateVisuals.set(gate.id, { group, panel, badge, wasBroken: gate.broken });
   }
 
   private createMathGateVisual(mg: MathGateEntity): void {
     const group = new THREE.Group();
     group.position.set(mg.x, 0, mg.z);
 
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0xd4dfef, metalness: 0.5, roughness: 0.3 });
-    const postL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 0.28), frameMat);
-    postL.position.set(-mg.width * 0.48, 1.1, 0);
-    const postR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 0.28), frameMat);
-    postR.position.set(mg.width * 0.48, 1.1, 0);
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0xd4dfef });
+    const postL = new THREE.BoxGeometry(0.14, 2.2, 0.28);
+    postL.translate(-mg.width * 0.48, 1.1, 0);
+    const postR = new THREE.BoxGeometry(0.14, 2.2, 0.28);
+    postR.translate(mg.width * 0.48, 1.1, 0);
+    const postsMesh = new THREE.Mesh(mergeParts([postL, postR]), frameMat);
 
     const isPositive = mg.mode === 'mul' || mg.value >= 0;
     const mat = new THREE.MeshBasicMaterial({
@@ -1698,9 +1883,9 @@ export class BridgeRenderer3D {
     badge.sprite.position.set(0, 1.45, 0);
     badge.sprite.scale.set(2.05, 0.92, 1);
 
-    group.add(postL, postR, panel, badge.sprite);
+    group.add(postsMesh, panel, badge.sprite);
     this.stageRoot.add(group);
-    this.mathGateVisuals.set(mg.id, { group, panel, badge });
+    this.mathGateVisuals.set(mg.id, { group, panel, badge, wasConsumed: mg.consumed });
   }
 
   private formatMathGateLabel(mg: MathGateEntity): string {
@@ -1712,32 +1897,31 @@ export class BridgeRenderer3D {
     const group = new THREE.Group();
     group.position.set(barrel.x, 0, barrel.z);
 
+    const drumGeo = paintPart(new THREE.CylinderGeometry(0.52, 0.52, 1.25, 10), 0xe62929);
+    drumGeo.translate(0, 0.64, 0);
+    const bandGeo = paintPart(new THREE.CylinderGeometry(0.54, 0.54, 0.28, 10), 0xffd538);
+    bandGeo.translate(0, 0.64, 0);
+
     const drum = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.52, 0.52, 1.25, 10),
-      new THREE.MeshStandardMaterial({ color: 0xe62929, roughness: 0.38, metalness: 0.25 })
+      mergeParts([drumGeo, bandGeo]),
+      new THREE.MeshLambertMaterial({ vertexColors: true })
     );
-    drum.position.y = 0.64;
 
-    const band = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.54, 0.54, 0.28, 10),
-      new THREE.MeshStandardMaterial({ color: 0xffd538, roughness: 0.45 })
-    );
-    band.position.y = 0.64;
-
-    group.add(drum, band);
+    group.add(drum);
     this.stageRoot.add(group);
-    this.barrelVisuals.set(barrel.id, { group, drum });
+    this.barrelVisuals.set(barrel.id, { group, drum, wasExploded: barrel.exploded });
   }
 
   private createPedestalVisual(ped: PedestalEntity): void {
     const group = new THREE.Group();
     group.position.set(ped.x, 0, ped.z);
 
-    const goldBaseMat = new THREE.MeshStandardMaterial({ color: 0xffc22e, metalness: 0.52, roughness: 0.3 });
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.58, 14), goldBaseMat);
-    base.position.y = 0.29;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.02, 0.14, 14), goldBaseMat);
-    rim.position.y = 0.58;
+    const goldBaseMat = new THREE.MeshLambertMaterial({ color: 0xffc22e });
+    const baseGeo = new THREE.CylinderGeometry(0.95, 1.15, 0.58, 12);
+    baseGeo.translate(0, 0.29, 0);
+    const rimGeo = new THREE.CylinderGeometry(1.02, 1.02, 0.14, 12);
+    rimGeo.translate(0, 0.58, 0);
+    const base = new THREE.Mesh(mergeParts([baseGeo, rimGeo]), goldBaseMat);
 
     const preview = new THREE.Group();
     preview.position.y = 1.35;
@@ -1747,18 +1931,16 @@ export class BridgeRenderer3D {
       mini.scale.setScalar(0.78);
       preview.add(mini);
     } else {
-      const gunBody = new THREE.Mesh(
+      const gunBody = paintPart(
         new THREE.BoxGeometry(ped.reward === 'minigun' ? 0.36 : 0.2, 0.26, 1.3),
-        this.gunMetalMat
+        0x252e3f
       );
-      const accent = new THREE.Mesh(
+      const accent = paintPart(
         new THREE.BoxGeometry(0.22, 0.18, 0.52),
-        ped.reward === 'minigun'
-          ? new THREE.MeshStandardMaterial({ color: 0x38e8ff, metalness: 0.4, roughness: 0.3 })
-          : this.woodStockMat
+        ped.reward === 'minigun' ? 0x38e8ff : 0x8f5327
       );
-      accent.position.set(0, -0.05, 0.24);
-      preview.add(gunBody, accent);
+      accent.translate(0, -0.05, 0.24);
+      preview.add(new THREE.Mesh(mergeParts([gunBody, accent]), this.vertexLambertMat));
     }
 
     const labelMap: Record<PedestalEntity['reward'], string> = {
@@ -1771,9 +1953,9 @@ export class BridgeRenderer3D {
     badge.sprite.position.set(0, 2.55, 0);
     badge.sprite.scale.set(2.55, 1.05, 1);
 
-    group.add(base, rim, preview, badge.sprite);
+    group.add(base, preview, badge.sprite);
     this.stageRoot.add(group);
-    this.pedestalVisuals.set(ped.id, { group, base, preview, badge });
+    this.pedestalVisuals.set(ped.id, { group, base, preview, badge, wasBroken: ped.broken });
   }
 
   private createObstacleVisual(obs: ObstacleEntity): void {
@@ -1781,75 +1963,173 @@ export class BridgeRenderer3D {
     group.position.set(obs.x, 0, obs.z);
 
     if (obs.kind === 'spikes') {
-      // Rotating Spike Crusher Hazard
       const spinner = new THREE.Group();
       spinner.position.y = 0.6;
-      const rollerMat = new THREE.MeshStandardMaterial({ color: 0x2c3340, metalness: 0.6, roughness: 0.35 });
-      const spikeMat = new THREE.MeshStandardMaterial({ color: 0xff3b47, metalness: 0.4, roughness: 0.3 });
-
-      const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, obs.width, 10), rollerMat);
-      roller.rotation.z = Math.PI / 2;
-      spinner.add(roller);
-
-      const spikeGeo = new THREE.ConeGeometry(0.16, 0.52, 5);
+      const roller = paintPart(new THREE.CylinderGeometry(0.36, 0.36, obs.width, 10), 0x2c3340);
+      roller.rotateZ(Math.PI / 2);
+      const parts: THREE.BufferGeometry[] = [roller];
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
         for (const ox of [-0.48, 0, 0.48]) {
-          const spike = new THREE.Mesh(spikeGeo, spikeMat);
-          spike.position.set(ox, Math.cos(ang) * 0.48, Math.sin(ang) * 0.48);
-          spike.rotation.x = ang;
-          spinner.add(spike);
+          const spike = paintPart(new THREE.ConeGeometry(0.16, 0.52, 5), 0xff3b47);
+          spike.rotateX(ang);
+          spike.translate(ox, Math.cos(ang) * 0.48, Math.sin(ang) * 0.48);
+          parts.push(spike);
         }
       }
-
+      const primaryMesh = new THREE.Mesh(mergeParts(parts), this.vertexLambertMat);
+      spinner.add(primaryMesh);
       group.add(spinner);
       this.stageRoot.add(group);
-      this.obstacleVisuals.set(obs.id, { group, primaryMesh: roller, spinner, badge: null });
+      this.obstacleVisuals.set(obs.id, { group, primaryMesh, spinner, badge: null, wasBroken: obs.broken });
       return;
     }
 
     if (obs.kind === 'barricade') {
-      const barMat = new THREE.MeshStandardMaterial({ color: 0x7a8291, roughness: 0.85 });
-      const primaryMesh = new THREE.Mesh(new THREE.BoxGeometry(obs.width, 1.35, obs.depth), barMat);
-      primaryMesh.position.y = 0.68;
+      const wall = paintPart(new THREE.BoxGeometry(obs.width, 1.35, obs.depth), 0x7a8291);
+      wall.translate(0, 0.68, 0);
+      const stripe = paintPart(new THREE.BoxGeometry(obs.width * 0.96, 0.25, obs.depth + 0.04), 0xf5b82e);
+      stripe.translate(0, 0.95, 0);
 
-      const stripe = new THREE.Mesh(
-        new THREE.BoxGeometry(obs.width * 0.96, 0.25, obs.depth + 0.04),
-        new THREE.MeshStandardMaterial({ color: 0xf5b82e, roughness: 0.5 })
+      const primaryMesh = new THREE.Mesh(
+        mergeParts([wall, stripe]),
+        new THREE.MeshLambertMaterial({ vertexColors: true })
       );
-      stripe.position.y = 0.95;
 
       const badge = createCounterBadge(String(obs.hp), '#ffdc6b');
       badge.sprite.position.set(0, 2.05, 0);
       badge.sprite.scale.set(1.85, 0.82, 1);
 
-      group.add(primaryMesh, stripe, badge.sprite);
+      group.add(primaryMesh, badge.sprite);
       this.stageRoot.add(group);
-      this.obstacleVisuals.set(obs.id, { group, primaryMesh, spinner: null, badge });
+      this.obstacleVisuals.set(obs.id, { group, primaryMesh, spinner: null, badge, wasBroken: obs.broken });
       return;
     }
 
-    const safeMat = new THREE.MeshStandardMaterial({ color: 0xc96f2d, metalness: 0.42, roughness: 0.4 });
-    const box = new THREE.Mesh(new THREE.BoxGeometry(obs.width, 2.25, obs.depth), safeMat);
-    box.position.y = 1.12;
+    const box = paintPart(new THREE.BoxGeometry(obs.width, 2.25, obs.depth), 0xc96f2d);
+    box.translate(0, 1.12, 0);
+    const doorFrame = paintPart(new THREE.BoxGeometry(obs.width * 0.84, 1.85, 0.15), 0x252e3f);
+    doorFrame.translate(0, 1.12, obs.depth * 0.5);
+    const dial = paintPart(new THREE.CylinderGeometry(0.34, 0.34, 0.2, 10), 0xffd147);
+    dial.rotateX(Math.PI / 2);
+    dial.translate(0, 1.15, obs.depth * 0.56);
 
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(obs.width * 0.84, 1.85, 0.15), this.gunMetalMat);
-    doorFrame.position.set(0, 1.12, obs.depth * 0.5);
-
-    const dial = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.34, 0.34, 0.2, 12),
-      new THREE.MeshStandardMaterial({ color: 0xffd147, metalness: 0.65, roughness: 0.25 })
+    const safeMesh = new THREE.Mesh(
+      mergeParts([box, doorFrame, dial]),
+      new THREE.MeshLambertMaterial({ vertexColors: true })
     );
-    dial.rotation.x = Math.PI / 2;
-    dial.position.set(0, 1.15, obs.depth * 0.56);
 
     const badge = createCounterBadge(String(obs.hp), '#ffbe47');
     badge.sprite.position.set(0, 3.05, 0);
     badge.sprite.scale.set(2.25, 0.96, 1);
 
-    group.add(box, doorFrame, dial, badge.sprite);
+    group.add(safeMesh, badge.sprite);
     this.stageRoot.add(group);
-    this.obstacleVisuals.set(obs.id, { group, primaryMesh: box, spinner: null, badge });
+    this.obstacleVisuals.set(obs.id, { group, primaryMesh: safeMesh, spinner: null, badge, wasBroken: obs.broken });
+  }
+
+  private createEnemyGeometrySet(kind: EnemyKind): EnemyGeometrySet {
+    const isBoss = kind === 'boss';
+    const isBrute = kind === 'brute';
+    const scale = isBoss ? 2.55 : isBrute ? 1.48 : 0.96;
+
+    const shadowGeo = new THREE.CircleGeometry(0.42 * scale, 10);
+    shadowGeo.rotateX(-Math.PI / 2);
+    shadowGeo.translate(0, 0.03, 0);
+
+    const torsoHex = isBoss ? 0xebae94 : isBrute ? 0x851622 : 0xd82834;
+    const headHex = isBoss ? 0xebae94 : 0xf4c39e;
+
+    const bodyParts: THREE.BufferGeometry[] = [];
+    const torso = paintPart(
+      new THREE.CapsuleGeometry(0.24 * scale, 0.42 * scale, isBoss ? 3 : 2, isBoss ? 8 : 6),
+      torsoHex
+    );
+    torso.scale(1.18, 1.0, 0.78);
+    torso.translate(0, 0.88 * scale, 0);
+    bodyParts.push(torso);
+
+    const head = paintPart(new THREE.SphereGeometry(0.21 * scale, isBoss ? 10 : 7, isBoss ? 8 : 6), headHex);
+    head.translate(0, 1.42 * scale, 0);
+    bodyParts.push(head);
+
+    if (!isBoss) {
+      const armorChest = paintPart(new THREE.BoxGeometry(0.46 * scale, 0.38 * scale, 0.36 * scale), 0x2b1724);
+      armorChest.translate(0, 0.92 * scale, 0);
+      const helm = paintPart(
+        new THREE.SphereGeometry(0.23 * scale, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        0x2b1724
+      );
+      helm.translate(0, 1.44 * scale, 0);
+      const visor = paintPart(new THREE.BoxGeometry(0.24 * scale, 0.065 * scale, 0.08 * scale), 0xff5a2e);
+      visor.translate(0, 1.41 * scale, 0.19 * scale);
+      bodyParts.push(armorChest, helm, visor);
+
+      if (isBrute) {
+        const hornL = paintPart(new THREE.ConeGeometry(0.07 * scale, 0.26 * scale, 5), 0xff3b2f);
+        hornL.rotateZ(0.35);
+        hornL.translate(-0.14 * scale, 1.62 * scale, 0.04 * scale);
+        const hornR = paintPart(new THREE.ConeGeometry(0.07 * scale, 0.26 * scale, 5), 0xff3b2f);
+        hornR.rotateZ(-0.35);
+        hornR.translate(0.14 * scale, 1.62 * scale, 0.04 * scale);
+        const core = paintPart(new THREE.OctahedronGeometry(0.11 * scale, 0), 0xff3b2f);
+        core.translate(0, 0.95 * scale, 0.2 * scale);
+        bodyParts.push(hornL, hornR, core);
+      }
+    } else {
+      const waist = paintPart(new THREE.CylinderGeometry(0.3 * scale, 0.28 * scale, 0.3 * scale, 10), 0xdf212c);
+      waist.translate(0, 0.56 * scale, 0);
+      const core = paintPart(new THREE.OctahedronGeometry(0.14 * scale, 0), 0xff3b2f);
+      core.translate(0, 0.98 * scale, 0.2 * scale);
+      const crownL = paintPart(new THREE.ConeGeometry(0.07 * scale, 0.28 * scale, 5), 0x2b1724);
+      crownL.rotateZ(0.4);
+      crownL.translate(-0.15 * scale, 1.62 * scale, 0.05 * scale);
+      const crownR = paintPart(new THREE.ConeGeometry(0.07 * scale, 0.28 * scale, 5), 0x2b1724);
+      crownR.rotateZ(-0.4);
+      crownR.translate(0.15 * scale, 1.62 * scale, 0.05 * scale);
+      const scarShoulder = paintPart(new THREE.SphereGeometry(0.13 * scale, 8, 8), 0xb01b22);
+      scarShoulder.translate(-0.37 * scale, 1.13 * scale, 0.08 * scale);
+      const scarBelly = paintPart(new THREE.SphereGeometry(0.11 * scale, 8, 8), 0xb01b22);
+      scarBelly.scale(1.2, 0.8, 0.5);
+      scarBelly.translate(0.1 * scale, 0.78 * scale, 0.2 * scale);
+      const eyeL = paintPart(new THREE.SphereGeometry(0.038 * scale, 6, 6), 0xffd04a);
+      eyeL.translate(-0.075 * scale, 1.44 * scale, 0.19 * scale);
+      const eyeR = paintPart(new THREE.SphereGeometry(0.038 * scale, 6, 6), 0xffd04a);
+      eyeR.translate(0.075 * scale, 1.44 * scale, 0.19 * scale);
+      bodyParts.push(waist, core, crownL, crownR, scarShoulder, scarBelly, eyeL, eyeR);
+    }
+
+    const lParts: THREE.BufferGeometry[] = [];
+    if (!isBrute && !isBoss) {
+      lParts.push(new THREE.SphereGeometry(0.145 * scale, 6, 5));
+    }
+    const lForearm = new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 5);
+    lForearm.translate(0, -0.26 * scale, 0);
+    lParts.push(lForearm);
+    const leftArmGeo = mergeParts(lParts);
+
+    const rParts: THREE.BufferGeometry[] = [];
+    if (!isBrute && !isBoss) {
+      rParts.push(paintPart(new THREE.SphereGeometry(0.145 * scale, 6, 5), torsoHex));
+    }
+    const rForearm = paintPart(new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 5), torsoHex);
+    rForearm.translate(0, -0.26 * scale, 0);
+    const blasterBarrel = paintPart(new THREE.BoxGeometry(0.12 * scale, 0.14 * scale, 0.56 * scale), 0x252e3f);
+    blasterBarrel.translate(0, -0.44 * scale, 0.22 * scale);
+    const blasterCore = paintPart(new THREE.SphereGeometry(0.065 * scale, 5, 4), 0xff3b2f);
+    blasterCore.translate(0, -0.44 * scale, 0.5 * scale);
+    rParts.push(rForearm, blasterBarrel, blasterCore);
+    const rightArmGeo = mergeParts(rParts);
+
+    const legGeo = new THREE.CapsuleGeometry(0.105 * scale, 0.36 * scale, 2, 5);
+
+    return {
+      shadowGeo,
+      bodyGeo: mergeParts(bodyParts),
+      leftArmGeo,
+      rightArmGeo,
+      legGeo,
+    };
   }
 
   private createEnemyVisual(enemy: EnemyEntity): void {
@@ -1859,123 +2139,28 @@ export class BridgeRenderer3D {
     const isBoss = enemy.kind === 'boss';
     const isBrute = enemy.kind === 'brute';
     const scale = isBoss ? 2.55 : isBrute ? 1.48 : 0.96;
+    const geos = this.enemyGeoCache[enemy.kind];
 
-    const torsoMat = isBoss ? this.mutantSkinMat : isBrute ? this.bruteArmorMat : this.gruntShirtMat;
+    const torsoMat = isBoss ? this.mutantPantsMat : isBrute ? this.bruteArmorMat : this.gruntShirtMat;
     const pantsMat = isBoss ? this.mutantPantsMat : this.darkPantsMat;
 
-    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42 * scale, 16), this.shadowMat);
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.03;
+    const shadow = new THREE.Mesh(geos.shadowGeo, this.shadowMat);
+    const body = new THREE.Mesh(geos.bodyGeo, this.vertexLambertMat);
 
-    const torso = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.24 * scale, 0.42 * scale, isBoss ? 3 : 2, isBoss ? 8 : 6),
-      torsoMat
-    );
-    torso.scale.set(1.18, 1.0, 0.78);
-    torso.position.y = 0.88 * scale;
-
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.21 * scale, isBoss ? 10 : 7, isBoss ? 8 : 6),
-      isBoss ? this.mutantSkinMat : this.skinMat
-    );
-    head.position.y = 1.42 * scale;
-
-    const leftArm = new THREE.Group();
+    const leftArm = new THREE.Mesh(geos.leftArmGeo, torsoMat);
     leftArm.position.set(-0.37 * scale, 1.12 * scale, 0);
-    const lShoulder = new THREE.Mesh(
-      new THREE.SphereGeometry(0.145 * scale, 7, 6),
-      isBrute || isBoss ? this.enemyArmorDarkMat : torsoMat
-    );
-    const lForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 6), torsoMat);
-    lForearm.position.y = -0.26 * scale;
-    leftArm.add(lShoulder, lForearm);
 
-    const rightArm = new THREE.Group();
+    const rightArm = new THREE.Mesh(geos.rightArmGeo, this.vertexLambertMat);
     rightArm.position.set(0.37 * scale, 1.12 * scale, 0);
-    const rShoulder = new THREE.Mesh(
-      new THREE.SphereGeometry(0.145 * scale, 7, 6),
-      isBrute || isBoss ? this.enemyArmorDarkMat : torsoMat
-    );
-    const rForearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.1 * scale, 0.42 * scale, 2, 6), torsoMat);
-    rForearm.position.y = -0.26 * scale;
-    const blasterBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.12 * scale, 0.14 * scale, 0.56 * scale), this.gunMetalMat);
-    blasterBarrel.position.set(0, -0.44 * scale, 0.22 * scale);
-    const blasterCore = new THREE.Mesh(new THREE.SphereGeometry(0.065 * scale, 6, 5), this.enemyCoreMat);
-    blasterCore.position.set(0, -0.44 * scale, 0.5 * scale);
-    rightArm.add(rShoulder, rForearm, blasterBarrel, blasterCore);
 
-    const legGeo = new THREE.CapsuleGeometry(0.105 * scale, 0.36 * scale, 2, 6);
-    const leftLeg = new THREE.Mesh(legGeo, pantsMat);
+    const leftLeg = new THREE.Mesh(geos.legGeo, pantsMat);
     leftLeg.position.set(-0.15 * scale, 0.28 * scale, 0);
-    const rightLeg = new THREE.Mesh(legGeo, pantsMat);
+    const rightLeg = new THREE.Mesh(geos.legGeo, pantsMat);
     rightLeg.position.set(0.15 * scale, 0.28 * scale, 0);
 
-    group.add(shadow, torso, head, leftArm, rightArm, leftLeg, rightLeg);
-
-    if (!isBoss) {
-      const armorChest = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46 * scale, 0.38 * scale, 0.36 * scale),
-        this.enemyArmorDarkMat
-      );
-      armorChest.position.y = 0.92 * scale;
-
-      const helm = new THREE.Mesh(
-        new THREE.SphereGeometry(0.23 * scale, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
-        this.enemyArmorDarkMat
-      );
-      helm.position.y = 1.44 * scale;
-
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24 * scale, 0.065 * scale, 0.08 * scale), this.enemyEyeMat);
-      visor.position.set(0, 1.41 * scale, 0.19 * scale);
-      group.add(armorChest, helm, visor);
-
-      if (isBrute) {
-        const hornGeo = new THREE.ConeGeometry(0.07 * scale, 0.26 * scale, 5);
-        const hornL = new THREE.Mesh(hornGeo, this.enemyCoreMat);
-        hornL.position.set(-0.14 * scale, 1.62 * scale, 0.04 * scale);
-        hornL.rotation.z = 0.35;
-        const hornR = new THREE.Mesh(hornGeo, this.enemyCoreMat);
-        hornR.position.set(0.14 * scale, 1.62 * scale, 0.04 * scale);
-        hornR.rotation.z = -0.35;
-        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.11 * scale, 0), this.enemyCoreMat);
-        core.position.set(0, 0.95 * scale, 0.2 * scale);
-        group.add(hornL, hornR, core);
-      }
-    }
+    group.add(shadow, body, leftArm, rightArm, leftLeg, rightLeg);
 
     if (isBoss) {
-      const waist = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.3 * scale, 0.28 * scale, 0.3 * scale, 10),
-        this.mutantPantsMat
-      );
-      waist.position.y = 0.56 * scale;
-
-      const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.14 * scale, 0), this.enemyCoreMat);
-      chestCore.position.set(0, 0.98 * scale, 0.2 * scale);
-
-      const hornGeo = new THREE.ConeGeometry(0.07 * scale, 0.28 * scale, 5);
-      const crownL = new THREE.Mesh(hornGeo, this.enemyArmorDarkMat);
-      crownL.position.set(-0.15 * scale, 1.62 * scale, 0.05 * scale);
-      crownL.rotation.z = 0.4;
-      const crownR = new THREE.Mesh(hornGeo, this.enemyArmorDarkMat);
-      crownR.position.set(0.15 * scale, 1.62 * scale, 0.05 * scale);
-      crownR.rotation.z = -0.4;
-
-      const scarShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.13 * scale, 8, 8), this.mutantScarMat);
-      scarShoulder.position.set(-0.37 * scale, 1.13 * scale, 0.08 * scale);
-
-      const scarBelly = new THREE.Mesh(new THREE.SphereGeometry(0.11 * scale, 8, 8), this.mutantScarMat);
-      scarBelly.scale.set(1.2, 0.8, 0.5);
-      scarBelly.position.set(0.1 * scale, 0.78 * scale, 0.2 * scale);
-
-      const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffd04a });
-      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.038 * scale, 6, 6), eyeMat);
-      eyeL.position.set(-0.075 * scale, 1.44 * scale, 0.19 * scale);
-      const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.038 * scale, 6, 6), eyeMat);
-      eyeR.position.set(0.075 * scale, 1.44 * scale, 0.19 * scale);
-
-      group.add(waist, chestCore, crownL, crownR, scarShoulder, scarBelly, eyeL, eyeR);
-
       const hpCanvas = document.createElement('canvas');
       hpCanvas.width = 320;
       hpCanvas.height = 128;
@@ -1992,12 +2177,12 @@ export class BridgeRenderer3D {
       this.dynamicRoot.add(group);
       this.enemyRigs.set(enemy.id, {
         group,
-        torso,
         leftArm,
         rightArm,
         leftLeg,
         rightLeg,
         shadow,
+        wasDead: enemy.dead,
         hpSprite,
         hpCanvas,
         hpTexture,
@@ -2009,12 +2194,12 @@ export class BridgeRenderer3D {
     this.dynamicRoot.add(group);
     this.enemyRigs.set(enemy.id, {
       group,
-      torso,
       leftArm,
       rightArm,
       leftLeg,
       rightLeg,
       shadow,
+      wasDead: enemy.dead,
       lastHpInt: Math.ceil(enemy.hp),
     });
   }
@@ -2046,7 +2231,6 @@ export class BridgeRenderer3D {
   }
 
   private updateSquadVisuals(state: Readonly<SimulationState>): void {
-    const offsets = this.getRenderOffsets(state);
     const isHeavy = state.weaponTier === 'minigun';
     const isWiped = state.squadWipedGray || state.squadCount === 0;
     const firingPulse = state.phase === 'playing' && Math.sin(state.elapsed * 26) > 0.35;
@@ -2078,120 +2262,146 @@ export class BridgeRenderer3D {
       this.droneRig.rotation.y = state.elapsed * 4;
     }
 
-    const renderCount = isWiped ? Math.min(8, this.soldierPool.length) : offsets.length;
-    for (let i = 0; i < this.soldierPool.length; i++) {
-      const rig = this.soldierPool[i]!;
-      if (i >= renderCount) {
-        rig.group.visible = false;
-        continue;
-      }
-      rig.group.visible = true;
-      const off = offsets[i] ?? { dx: (i - 3) * 0.55, dz: 0.4, phase: i };
-      rig.group.position.set(
-        Math.max(-4.35, Math.min(4.75, state.squadX + off.dx)),
-        0,
-        state.squadZ + off.dz
-      );
+    const offsetCount = Math.min(state.squadCount, 48);
+    const renderCount = isWiped ? 8 : offsetCount;
+    const d = this.tempDummy;
+    d.rotation.order = 'XYZ';
+
+    this.soldierBodyInst.material = isWiped ? this.soldierGrayMat : this.vertexLambertMat;
+    this.soldierBodyInst.count = renderCount;
+    this.soldierLeftLegInst.count = renderCount;
+    this.soldierRightLegInst.count = renderCount;
+    this.soldierArmorInst.count = !isWiped && isHeavy ? renderCount : 0;
+    this.soldierMinigunInst.count = !isWiped && isHeavy ? renderCount : 0;
+    this.soldierMuzzleInst.count = !isWiped && firingPulse ? Math.min(10, renderCount) : 0;
+
+    for (let i = 0; i < renderCount; i++) {
+      const off = this.renderOffsets[i] ?? { dx: (i - 3) * 0.55, dz: 0.4, phase: i };
+      const sx = Math.max(-4.35, Math.min(4.75, state.squadX + off.dx));
+      const sz = state.squadZ + off.dz;
+
+      d.position.set(sx, 0, sz);
+      d.rotation.set(isWiped ? Math.PI * 0.46 : 0, 0, 0);
+      d.scale.setScalar(1);
+      d.updateMatrix();
+      this.soldierBodyInst.setMatrixAt(i, d.matrix);
 
       if (isWiped) {
-        rig.torso.material = this.soldierGrayMat;
-        rig.helmet.material = this.soldierGrayMat;
-        rig.helmetRim.material = this.soldierGrayMat;
-        rig.leftArm.material = this.soldierGrayMat;
-        rig.rightArm.material = this.soldierGrayMat;
-        rig.vest.visible = false;
-        rig.bandolier.visible = false;
-        rig.muzzleFlash.visible = false;
-        rig.group.rotation.x = Math.PI * 0.46;
-      } else {
-        rig.torso.material = this.soldierShirtMat;
-        rig.helmet.material = this.soldierHelmetMat;
-        rig.helmetRim.material = this.soldierHelmetMat;
-        rig.leftArm.material = this.soldierShirtMat;
-        rig.rightArm.material = this.soldierShirtMat;
-        rig.vest.visible = isHeavy;
-        rig.bandolier.visible = isHeavy;
-        rig.minigunBarrels.visible = isHeavy;
-        if (isHeavy) {
-          rig.minigunBarrels.rotation.y = state.elapsed * 22;
-        }
-        rig.muzzleFlash.visible = firingPulse && i < 10;
-        rig.group.rotation.x = 0;
+        d.position.set(sx - 0.1, 0.22 * Math.cos(Math.PI * 0.46), sz + 0.22 * Math.sin(Math.PI * 0.46));
+        d.rotation.set(Math.PI * 0.46, 0, 0);
+        d.updateMatrix();
+        this.soldierLeftLegInst.setMatrixAt(i, d.matrix);
 
+        d.position.set(sx + 0.1, 0.22 * Math.cos(Math.PI * 0.46), sz + 0.22 * Math.sin(Math.PI * 0.46));
+        d.updateMatrix();
+        this.soldierRightLegInst.setMatrixAt(i, d.matrix);
+      } else {
         const stride = state.phase === 'playing' ? Math.sin(state.elapsed * 15 + off.phase) * 0.58 : 0;
-        rig.leftLeg.rotation.x = stride;
-        rig.rightLeg.rotation.x = -stride;
+
+        d.position.set(sx - 0.1, 0.22, sz);
+        d.rotation.set(stride, 0, 0);
+        d.updateMatrix();
+        this.soldierLeftLegInst.setMatrixAt(i, d.matrix);
+
+        d.position.set(sx + 0.1, 0.22, sz);
+        d.rotation.set(-stride, 0, 0);
+        d.updateMatrix();
+        this.soldierRightLegInst.setMatrixAt(i, d.matrix);
+
+        if (isHeavy) {
+          d.position.set(sx, 0, sz);
+          d.rotation.set(0, 0, 0);
+          d.updateMatrix();
+          this.soldierArmorInst.setMatrixAt(i, d.matrix);
+
+          d.position.set(sx + 0.19, 0.69, sz - 0.64);
+          d.rotation.set(0, state.elapsed * 22, 0);
+          d.updateMatrix();
+          this.soldierMinigunInst.setMatrixAt(i, d.matrix);
+        }
+
+        if (firingPulse && i < 10) {
+          d.position.set(sx + 0.19, 0.7, sz - 0.92);
+          d.rotation.set(0, 0, 0);
+          d.updateMatrix();
+          this.soldierMuzzleInst.setMatrixAt(i, d.matrix);
+        }
       }
+    }
+
+    this.soldierBodyInst.instanceMatrix.needsUpdate = true;
+    this.soldierLeftLegInst.instanceMatrix.needsUpdate = true;
+    this.soldierRightLegInst.instanceMatrix.needsUpdate = true;
+    if (!isWiped && isHeavy) {
+      this.soldierArmorInst.instanceMatrix.needsUpdate = true;
+      this.soldierMinigunInst.instanceMatrix.needsUpdate = true;
+    }
+    if (!isWiped && firingPulse) {
+      this.soldierMuzzleInst.instanceMatrix.needsUpdate = true;
     }
   }
 
-  private getRenderOffsets(state: Readonly<SimulationState>): Array<{ dx: number; dz: number; phase: number }> {
-    const count = Math.min(state.squadCount, this.soldierPool.length);
-    const out: Array<{ dx: number; dz: number; phase: number }> = [];
-    for (let i = 0; i < count; i++) {
-      if (i === 0) {
-        out.push({ dx: 0, dz: 0, phase: 0 });
-      } else {
-        const ring = Math.floor((i - 1) / 5) + 1;
-        const pos = (i - 1) % 5;
-        out.push({
-          dx: (pos - 2) * 0.44,
-          dz: ring * 0.52 + (pos % 2) * 0.14,
-          phase: i * 0.85,
-        });
+  private updateTilesVisuals(_tiles: readonly TileEntity[], squadZ: number): void {
+    const d = this.tempDummy;
+    this.tileGroups.forEach((groupTiles, key) => {
+      const inst = this.tileInstMeshes.get(key);
+      if (!inst) return;
+      let count = 0;
+      for (const tile of groupTiles) {
+        if (tile.z > squadZ + 12 || tile.z < squadZ - 115) continue;
+        if (!tile.collected) {
+          d.position.set(tile.x, 0.09, tile.z);
+          d.rotation.set(0, 0, 0);
+          d.scale.setScalar(1);
+          d.updateMatrix();
+          inst.setMatrixAt(count++, d.matrix);
+        } else if (tile.flipProgress < 0.96) {
+          d.position.set(tile.x, 0.09 + Math.sin(tile.flipProgress * Math.PI) * 0.45, tile.z);
+          d.rotation.set(Math.min(Math.PI, tile.flipProgress * Math.PI), 0, 0);
+          d.scale.setScalar(1);
+          d.updateMatrix();
+          inst.setMatrixAt(count++, d.matrix);
+        }
       }
-    }
-    return out;
+      inst.count = count;
+      inst.instanceMatrix.needsUpdate = true;
+    });
   }
 
-  private updateTilesVisuals(tiles: readonly TileEntity[], squadZ: number): void {
-    for (const tile of tiles) {
-      const mesh = this.tileMeshes.get(tile.id);
-      if (!mesh) continue;
-      if (tile.z > squadZ + 12 || tile.z < squadZ - 115) {
-        mesh.visible = false;
-        continue;
-      }
-      if (!tile.collected) {
-        mesh.visible = true;
-        mesh.rotation.x = 0;
-        mesh.position.y = 0.09;
-      } else {
-        mesh.rotation.x = Math.min(Math.PI, tile.flipProgress * Math.PI);
-        mesh.position.y = 0.09 + Math.sin(tile.flipProgress * Math.PI) * 0.45;
-        mesh.visible = tile.flipProgress < 0.96;
-      }
-    }
-  }
-
-  private updateGatesVisuals(gates: readonly GateEntity[]): void {
+  private updateGatesVisuals(gates: readonly GateEntity[], squadZ: number): void {
     for (const gate of gates) {
       const vis = this.gateVisuals.get(gate.id);
       if (!vis) continue;
-      const wasVisible = vis.group.visible;
-      vis.group.visible = !gate.broken;
-      if (wasVisible && gate.broken) {
+      if (!vis.wasBroken && gate.broken) {
+        vis.wasBroken = true;
         this.spawnBurst(gate.x, 1.0, gate.z, TRACK_COLORS[gate.track].gateHex, 10);
+      } else if (vis.wasBroken && !gate.broken) {
+        vis.wasBroken = false;
       }
-      if (!gate.broken) {
+      const inView = gate.z <= squadZ + 12 && gate.z >= squadZ - 125;
+      vis.group.visible = !gate.broken && inView;
+      if (!gate.broken && inView) {
         vis.badge.updateText(String(Math.max(1, Math.ceil(gate.hp))));
-        const mat = vis.panel.material as THREE.MeshStandardMaterial;
+        const mat = vis.panel.material as THREE.MeshLambertMaterial;
         mat.emissive.setHex(gate.hitFlash > 0 ? 0xffffff : 0x000000);
         mat.emissiveIntensity = gate.hitFlash > 0 ? 0.55 : 0;
       }
     }
   }
 
-  private updateMathGatesVisuals(mathGates: readonly MathGateEntity[]): void {
+  private updateMathGatesVisuals(mathGates: readonly MathGateEntity[], squadZ: number): void {
     for (const mg of mathGates) {
       const vis = this.mathGateVisuals.get(mg.id);
       if (!vis) continue;
-      const wasVisible = vis.group.visible;
-      vis.group.visible = !mg.consumed;
-      if (wasVisible && mg.consumed) {
+      if (!vis.wasConsumed && mg.consumed) {
+        vis.wasConsumed = true;
         this.spawnBurst(mg.x, 1.2, mg.z, mg.value >= 0 || mg.mode === 'mul' ? 0x4df3ff : 0xff3045, 10);
+      } else if (vis.wasConsumed && !mg.consumed) {
+        vis.wasConsumed = false;
       }
-      if (!mg.consumed) {
+      const inView = mg.z <= squadZ + 12 && mg.z >= squadZ - 125;
+      vis.group.visible = !mg.consumed && inView;
+      if (!mg.consumed && inView) {
         const isPos = mg.mode === 'mul' || mg.value >= 0;
         const mat = vis.panel.material as THREE.MeshBasicMaterial;
         mat.color.setHex(mg.hitFlash > 0 ? 0xffffff : mg.mode === 'mul' ? 0x00e5ff : isPos ? 0x1e96ff : 0xff3045);
@@ -2200,24 +2410,27 @@ export class BridgeRenderer3D {
     }
   }
 
-  private updateBarrelsVisuals(barrels: readonly BarrelEntity[]): void {
+  private updateBarrelsVisuals(barrels: readonly BarrelEntity[], squadZ: number): void {
     for (const b of barrels) {
       const vis = this.barrelVisuals.get(b.id);
       if (!vis) continue;
-      const wasVisible = vis.group.visible;
-      vis.group.visible = !b.exploded;
-      if (wasVisible && b.exploded) {
+      if (!vis.wasExploded && b.exploded) {
+        vis.wasExploded = true;
         this.spawnBurst(b.x, 0.9, b.z, 0xff7722, 18);
+      } else if (vis.wasExploded && !b.exploded) {
+        vis.wasExploded = false;
       }
-      if (!b.exploded) {
-        const mat = vis.drum.material as THREE.MeshStandardMaterial;
+      const inView = b.z <= squadZ + 12 && b.z >= squadZ - 125;
+      vis.group.visible = !b.exploded && inView;
+      if (!b.exploded && inView) {
+        const mat = vis.drum.material as THREE.MeshLambertMaterial;
         mat.emissive.setHex(b.hitFlash > 0 ? 0xffbb44 : 0x000000);
         mat.emissiveIntensity = b.hitFlash > 0 ? 0.65 : 0;
       }
     }
   }
 
-  private updatePedestalsVisuals(pedestals: readonly PedestalEntity[], elapsed: number): void {
+  private updatePedestalsVisuals(pedestals: readonly PedestalEntity[], elapsed: number, squadZ: number): void {
     const labelPrefix: Record<PedestalEntity['reward'], string> = {
       ak47: 'AK-47 ',
       minigun: 'MINIGUN ',
@@ -2227,31 +2440,37 @@ export class BridgeRenderer3D {
     for (const ped of pedestals) {
       const vis = this.pedestalVisuals.get(ped.id);
       if (!vis) continue;
-      const wasVisible = vis.group.visible;
-      vis.group.visible = !ped.broken;
-      if (wasVisible && ped.broken) {
+      if (!vis.wasBroken && ped.broken) {
+        vis.wasBroken = true;
         this.spawnBurst(ped.x, 1.2, ped.z, 0xffd54a, 14);
+      } else if (vis.wasBroken && !ped.broken) {
+        vis.wasBroken = false;
       }
-      if (!ped.broken) {
+      const inView = ped.z <= squadZ + 12 && ped.z >= squadZ - 125;
+      vis.group.visible = !ped.broken && inView;
+      if (!ped.broken && inView) {
         vis.preview.rotation.y = elapsed * 2.2;
         vis.badge.updateText(`${labelPrefix[ped.reward]}${Math.max(1, Math.ceil(ped.hp))}`, '#ffd859');
-        const mat = vis.base.material as THREE.MeshStandardMaterial;
+        const mat = vis.base.material as THREE.MeshLambertMaterial;
         mat.emissive.setHex(ped.hitFlash > 0 ? 0xffffff : 0x000000);
         mat.emissiveIntensity = ped.hitFlash > 0 ? 0.5 : 0;
       }
     }
   }
 
-  private updateObstaclesVisuals(obstacles: readonly ObstacleEntity[], elapsed: number): void {
+  private updateObstaclesVisuals(obstacles: readonly ObstacleEntity[], elapsed: number, squadZ: number): void {
     for (const obs of obstacles) {
       const vis = this.obstacleVisuals.get(obs.id);
       if (!vis) continue;
-      const wasVisible = vis.group.visible;
-      vis.group.visible = !obs.broken;
-      if (wasVisible && obs.broken) {
+      if (!vis.wasBroken && obs.broken) {
+        vis.wasBroken = true;
         this.spawnBurst(obs.x, 1.3, obs.z, 0xff9f38, 16);
+      } else if (vis.wasBroken && !obs.broken) {
+        vis.wasBroken = false;
       }
-      if (!obs.broken) {
+      const inView = obs.z <= squadZ + 12 && obs.z >= squadZ - 125;
+      vis.group.visible = !obs.broken && inView;
+      if (!obs.broken && inView) {
         vis.group.position.x = obs.x;
         if (vis.spinner) {
           vis.spinner.rotation.x = elapsed * 8.5;
@@ -2259,7 +2478,7 @@ export class BridgeRenderer3D {
         if (vis.badge) {
           vis.badge.updateText(String(Math.max(1, Math.ceil(obs.hp))), '#ffbe47');
         }
-        const mat = vis.primaryMesh.material as THREE.MeshStandardMaterial;
+        const mat = vis.primaryMesh.material as THREE.MeshLambertMaterial;
         mat.emissive.setHex(obs.hitFlash > 0 ? 0xffffff : 0x000000);
         mat.emissiveIntensity = obs.hitFlash > 0 ? 0.45 : 0;
       }
@@ -2267,14 +2486,78 @@ export class BridgeRenderer3D {
   }
 
   private updateEnemiesVisuals(enemies: readonly EnemyEntity[], squadX: number, squadZ: number): void {
+    const d = this.tempDummy;
+    let gruntIdx = 0;
+    let gruntShadowIdx = 0;
+
     for (const enemy of enemies) {
+      if (enemy.kind === 'grunt') {
+        if (enemy.dead && enemy.deathTimer <= 0 && !this.gruntDeathBursts.has(enemy.id)) {
+          this.gruntDeathBursts.add(enemy.id);
+          this.spawnBurst(enemy.x, 1.1, enemy.z, 0xd6323a, 5);
+        }
+        if ((enemy.dead && enemy.deathTimer <= 0) || enemy.z > squadZ + 14 || enemy.z < squadZ - 120) {
+          continue;
+        }
+        if (gruntIdx >= 72) continue;
+
+        const scale = enemy.dead
+          ? Math.max(0.05, enemy.deathTimer / 0.45)
+          : enemy.hitFlash > 0
+            ? 1.08
+            : 1;
+        const rotX = enemy.dead
+          ? -Math.PI * 0.45 * (1 - scale)
+          : enemy.lungeActive
+            ? 0.18
+            : 0;
+        const dzToSquad = squadZ - enemy.z;
+        const aimAngle = dzToSquad > 0.4 ? Math.atan2(squadX - enemy.x, dzToSquad) : 0;
+        const rotY = Math.max(-0.7, Math.min(0.7, aimAngle));
+
+        d.position.set(enemy.x, 0, enemy.z);
+        d.rotation.set(rotX, rotY, 0);
+        d.scale.setScalar(scale);
+        d.updateMatrix();
+        this.gruntBodyInst.setMatrixAt(gruntIdx, d.matrix);
+
+        if (!enemy.dead) {
+          this.gruntShadowInst.setMatrixAt(gruntShadowIdx++, d.matrix);
+        }
+
+        const cosY = Math.cos(rotY);
+        const sinY = Math.sin(rotY);
+        const gScale = 0.96 * scale;
+        const stride = enemy.dead ? 0 : Math.sin(enemy.animPhase) * (enemy.lungeActive ? 0.72 : 0.55);
+        const lArmRotX = enemy.dead ? 0 : enemy.lungeActive ? -1.1 + stride * 0.45 : -stride * 0.85;
+        const rArmRotX = enemy.dead ? 0 : enemy.lungeActive ? -1.35 : -0.75 + stride * 0.25;
+
+        const placeLimb = (inst: THREE.InstancedMesh, lx: number, ly: number, limbRotX: number): void => {
+          d.position.set(enemy.x + lx * cosY * gScale, ly * scale, enemy.z - lx * sinY * gScale);
+          d.rotation.set(rotX + limbRotX, rotY, 0, 'YXZ');
+          d.scale.setScalar(scale);
+          d.updateMatrix();
+          inst.setMatrixAt(gruntIdx, d.matrix);
+        };
+
+        placeLimb(this.gruntLeftArmInst, -0.37, 1.12 * 0.96, lArmRotX);
+        placeLimb(this.gruntRightArmInst, 0.37, 1.12 * 0.96, rArmRotX);
+        placeLimb(this.gruntLeftLegInst, -0.15, 0.28 * 0.96, stride);
+        placeLimb(this.gruntRightLegInst, 0.15, 0.28 * 0.96, -stride);
+
+        gruntIdx++;
+        continue;
+      }
+
       const rig = this.enemyRigs.get(enemy.id);
       if (!rig) continue;
 
+      if (!rig.wasDead && enemy.dead && enemy.deathTimer <= 0) {
+        rig.wasDead = true;
+        this.spawnBurst(enemy.x, 1.1, enemy.z, enemy.kind === 'boss' ? 0xff4828 : 0xd6323a, enemy.kind === 'boss' ? 20 : 5);
+      }
+
       if ((enemy.dead && enemy.deathTimer <= 0) || enemy.z > squadZ + 14 || enemy.z < squadZ - 125) {
-        if (rig.group.visible && enemy.dead && enemy.deathTimer <= 0) {
-          this.spawnBurst(enemy.x, 1.1, enemy.z, enemy.kind === 'boss' ? 0xff4828 : 0xd6323a, enemy.kind === 'boss' ? 20 : 5);
-        }
         rig.group.visible = false;
         continue;
       }
@@ -2326,54 +2609,94 @@ export class BridgeRenderer3D {
         }
       }
     }
+
+    this.gruntBodyInst.count = gruntIdx;
+    this.gruntShadowInst.count = gruntShadowIdx;
+    this.gruntLeftArmInst.count = gruntIdx;
+    this.gruntRightArmInst.count = gruntIdx;
+    this.gruntLeftLegInst.count = gruntIdx;
+    this.gruntRightLegInst.count = gruntIdx;
+    if (gruntIdx > 0) {
+      this.gruntBodyInst.instanceMatrix.needsUpdate = true;
+      this.gruntLeftArmInst.instanceMatrix.needsUpdate = true;
+      this.gruntRightArmInst.instanceMatrix.needsUpdate = true;
+      this.gruntLeftLegInst.instanceMatrix.needsUpdate = true;
+      this.gruntRightLegInst.instanceMatrix.needsUpdate = true;
+    }
+    if (gruntShadowIdx > 0) {
+      this.gruntShadowInst.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateBossTelegraphs(enemies: readonly EnemyEntity[]): void {
-    const activeBosses = enemies.filter((e) => !e.dead && e.kind === 'boss' && e.slamWindup > 0);
-    for (let i = 0; i < this.bossTelegraphPool.length; i++) {
-      const tg = this.bossTelegraphPool[i]!;
-      const boss = activeBosses[i];
-      if (!boss) {
-        tg.visible = false;
-        continue;
-      }
+    let activeIdx = 0;
+    for (const enemy of enemies) {
+      if (enemy.dead || enemy.kind !== 'boss' || enemy.slamWindup <= 0) continue;
+      const tg = this.bossTelegraphPool[activeIdx++];
+      if (!tg) break;
       tg.visible = true;
-      tg.position.set(boss.slamTargetX, 0.06, boss.z + 0.8);
-      const progress = 1 - Math.min(1, boss.slamWindup / 0.65);
+      tg.position.set(enemy.slamTargetX, 0.06, enemy.z + 0.8);
+      const progress = 1 - Math.min(1, enemy.slamWindup / 0.65);
       const inner = tg.children[1] as THREE.Mesh;
       inner.scale.setScalar(0.2 + progress * 0.8);
+    }
+    for (let i = activeIdx; i < this.bossTelegraphPool.length; i++) {
+      this.bossTelegraphPool[i]!.visible = false;
     }
   }
 
   private updateProjectilesVisuals(state: Readonly<SimulationState>): void {
-    const projs = state.projectiles;
-    for (let i = 0; i < this.bulletPool.length; i++) {
-      const mesh = this.bulletPool[i]!;
-      const p = projs[i];
-      if (!p || !p.alive) {
-        mesh.visible = false;
-        continue;
-      }
-      mesh.visible = true;
-      mesh.position.set(p.x, p.y, p.z);
+    const d = this.tempDummy;
+    d.rotation.set(0, 0, 0);
+    let goldCount = 0;
+    let cyanCount = 0;
+    let shellCount = 0;
+    let droneCount = 0;
+    let orbCount = 0;
+
+    for (let i = 0; i < state.projectiles.length; i++) {
+      const p = state.projectiles[i]!;
+      if (!p.alive) continue;
+      d.position.set(p.x, p.y, p.z);
       if (p.style === 'enemy_orb') {
-        mesh.material = this.bulletEnemyOrbMat;
+        if (orbCount >= 32) continue;
         const pulse = 2.3 + Math.sin(state.elapsed * 22 + i) * 0.35;
-        mesh.scale.set(pulse, pulse, pulse * 0.85);
+        d.scale.set(pulse, pulse, pulse * 0.85);
+        d.updateMatrix();
+        this.bulletEnemyOrbInst.setMatrixAt(orbCount++, d.matrix);
       } else if (p.style === 'gold') {
-        mesh.material = this.bulletGoldMat;
-        mesh.scale.set(0.95, 0.95, 1.85);
+        if (goldCount >= 195) continue;
+        d.scale.set(0.95, 0.95, 1.85);
+        d.updateMatrix();
+        this.bulletGoldInst.setMatrixAt(goldCount++, d.matrix);
       } else if (p.style === 'shell') {
-        mesh.material = this.bulletShellMat;
-        mesh.scale.set(1.9, 1.9, 2.5);
+        if (shellCount >= 24) continue;
+        d.scale.set(1.9, 1.9, 2.5);
+        d.updateMatrix();
+        this.bulletShellInst.setMatrixAt(shellCount++, d.matrix);
       } else if (p.style === 'drone') {
-        mesh.material = this.bulletDroneMat;
-        mesh.scale.set(1.25, 1.25, 2.6);
+        if (droneCount >= 48) continue;
+        d.scale.set(1.25, 1.25, 2.6);
+        d.updateMatrix();
+        this.bulletDroneInst.setMatrixAt(droneCount++, d.matrix);
       } else {
-        mesh.material = this.bulletCyanMat;
-        mesh.scale.set(p.style === 'heavy' ? 1.2 : 0.95, 0.95, 2.4);
+        if (cyanCount >= 195) continue;
+        d.scale.set(p.style === 'heavy' ? 1.2 : 0.95, 0.95, 2.4);
+        d.updateMatrix();
+        this.bulletCyanInst.setMatrixAt(cyanCount++, d.matrix);
       }
     }
+
+    this.bulletGoldInst.count = goldCount;
+    this.bulletCyanInst.count = cyanCount;
+    this.bulletShellInst.count = shellCount;
+    this.bulletDroneInst.count = droneCount;
+    this.bulletEnemyOrbInst.count = orbCount;
+    if (goldCount > 0) this.bulletGoldInst.instanceMatrix.needsUpdate = true;
+    if (cyanCount > 0) this.bulletCyanInst.instanceMatrix.needsUpdate = true;
+    if (shellCount > 0) this.bulletShellInst.instanceMatrix.needsUpdate = true;
+    if (droneCount > 0) this.bulletDroneInst.instanceMatrix.needsUpdate = true;
+    if (orbCount > 0) this.bulletEnemyOrbInst.instanceMatrix.needsUpdate = true;
   }
 
   private updatePopupsVisuals(state: Readonly<SimulationState>): void {
@@ -2411,23 +2734,20 @@ export class BridgeRenderer3D {
 
   private updateShockwavesVisuals(state: Readonly<SimulationState>): void {
     for (let i = 0; i < this.shockwavePool.length; i++) {
-      const group = this.shockwavePool[i]!;
+      const swMesh = this.shockwavePool[i]!;
       const sw = state.shockwaves[i];
       if (!sw) {
-        group.visible = false;
+        swMesh.visible = false;
         continue;
       }
-      group.visible = true;
+      swMesh.visible = true;
       const t = Math.min(1, sw.age / sw.duration);
-      group.position.set(sw.x, 0.08, sw.z);
-      group.scale.setScalar(0.5 + t * sw.maxRadius);
-      group.rotation.y = t * 0.4;
-      group.children.forEach((c) => {
-        const mesh = c as THREE.Mesh;
-        const mat = mesh.material as THREE.MeshBasicMaterial;
-        mat.color.setHex(sw.colorHex);
-        mat.opacity = (1 - t) * 0.92;
-      });
+      swMesh.position.set(sw.x, 0.08, sw.z);
+      swMesh.scale.setScalar(0.5 + t * sw.maxRadius);
+      swMesh.rotation.y = t * 0.4;
+      const mat = swMesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(sw.colorHex);
+      mat.opacity = (1 - t) * 0.92;
     }
   }
 
@@ -2452,15 +2772,19 @@ export class BridgeRenderer3D {
   private updateAmbientMotes(state: Readonly<SimulationState>): void {
     const t = state.elapsed;
     const isRising = state.environment === 'lava_canyon' || state.environment === 'toxic_swamp';
-    for (const m of this.ambientPool) {
+    const d = this.moteDummy;
+    for (let i = 0; i < this.ambientPool.length; i++) {
+      const m = this.ambientPool[i]!;
       const swayX = Math.sin(t * m.speed + m.phase) * 1.4;
       const swayY = isRising
         ? ((t * m.speed * 1.6 + m.phase * 2) % 7) - 1.5
         : Math.cos(t * m.speed * 0.9 + m.phase) * 0.85;
-      m.mesh.position.set(m.ox + swayX, m.oy + swayY, state.squadZ + m.oz);
-      m.mesh.rotation.y = t * m.speed;
-      m.mesh.rotation.x = t * 0.8;
+      d.position.set(m.ox + swayX, m.oy + swayY, state.squadZ + m.oz);
+      d.rotation.set(t * 0.8, t * m.speed, 0);
+      d.updateMatrix();
+      this.ambientMotesMesh.setMatrixAt(i, d.matrix);
     }
+    this.ambientMotesMesh.instanceMatrix.needsUpdate = true;
   }
 
   private renderFallback25D(state: Readonly<SimulationState>): void {

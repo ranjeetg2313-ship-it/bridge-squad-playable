@@ -32,6 +32,8 @@ declare global {
       squadZ: number;
       weaponTier: string;
       hasMiniTank: boolean;
+      fps: number;
+      drawCalls: number;
       transitionActive: boolean;
       transitionEffect: StageTransitionEffect | null;
       inPlayablesEnv: boolean;
@@ -300,6 +302,8 @@ async function bootstrap(): Promise<void> {
       squadZ: Number(s.squadZ.toFixed(2)),
       weaponTier: s.weaponTier,
       hasMiniTank: s.hasMiniTank,
+      fps: Math.round(smoothedFps),
+      drawCalls: renderer.getDrawCalls(),
       transitionActive: stageTransitionTimer > 0,
       transitionEffect: activeTransitionEffect,
       inPlayablesEnv: yt.isInPlayablesEnv(),
@@ -312,13 +316,17 @@ async function bootstrap(): Promise<void> {
   };
 
   let lastPersistedScore = saveData.bestScore;
-  let simAccum = 0;
-  const FIXED_STEP = 1 / 60;
+  const MAX_PHYSICS_STEP = 1 / 120; // Run natively at high refresh rates (60/90/120/144/240 Hz)
+  let smoothedFps = 60;
 
   const tick = (now: number): void => {
     rafId = requestAnimationFrame(tick);
-    const frameDt = Math.min(0.12, Math.max(0, (now - lastFrameTime) / 1000));
+    const rawDt = Math.max(0.0005, (now - lastFrameTime) / 1000);
+    const frameDt = Math.min(0.1, rawDt);
     lastFrameTime = now;
+    if (rawDt > 0.001 && rawDt < 0.25) {
+      smoothedFps = smoothedFps * 0.9 + (1 / rawDt) * 0.1;
+    }
 
     if (!hostPaused && sim.getState().phase === 'playing') {
       if (stageTransitionTimer > 0) {
@@ -328,19 +336,18 @@ async function bootstrap(): Promise<void> {
           activeTransitionEffect = null;
           hud.clearStageTransition();
         }
-        simAccum = 0;
       } else {
         let keyDir = 0;
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) keyDir -= 1;
         if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) keyDir += 1;
 
-        simAccum += frameDt;
-        while (simAccum >= FIXED_STEP) {
+        const substeps = Math.max(1, Math.min(12, Math.ceil(frameDt / MAX_PHYSICS_STEP)));
+        const subDt = frameDt / substeps;
+        for (let stepIdx = 0; stepIdx < substeps; stepIdx++) {
           if (keyDir !== 0) {
-            sim.shiftTargetX(keyDir * 9.5 * FIXED_STEP);
+            sim.shiftTargetX(keyDir * 9.5 * subDt);
           }
-          sim.step(FIXED_STEP);
-          simAccum -= FIXED_STEP;
+          sim.step(subDt);
         }
 
         const events = sim.drainEvents();

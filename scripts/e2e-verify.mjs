@@ -408,8 +408,10 @@ async function run() {
     await standalone.page.waitForFunction(() => window.__BRIDGE_SQUAD_DEBUG__().phase === 'playing');
 
     let victoryReached = false;
-    for (let step = 0; step < 320; step++) {
+    let lastDiag = null;
+    for (let step = 0; step < 340; step++) {
       const d = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+      lastDiag = d;
       if (d.phase === 'victory') {
         victoryReached = true;
         break;
@@ -437,7 +439,10 @@ async function run() {
         await standalone.page.waitForTimeout(140);
       }
     }
-    assert(victoryReached, 'Expected to clear Stage 1 and reach Victory modal');
+    assert(
+      victoryReached,
+      `Expected to clear Stage 1 and reach Victory modal (last: z=${lastDiag?.squadZ}, fps=${lastDiag?.fps}, drawCalls=${lastDiag?.drawCalls})`
+    );
 
     // Click NEXT STAGE -> trigger Stage 2 Sandstorm Transition Effect!
     await standalone.page.click('.hud-btn--primary');
@@ -456,6 +461,10 @@ async function run() {
       const d = window.__BRIDGE_SQUAD_DEBUG__();
       return d.phase === 'playing' && d.stage === 2 && d.transitionActive === false && d.squadZ < -8;
     }, null, { polling: 100, timeout: 10000 });
+    const perfDiag = await standalone.page.evaluate(() => window.__BRIDGE_SQUAD_DEBUG__());
+    assert(perfDiag.webglAvailable === true, 'Expected WebGL active');
+    assert(perfDiag.drawCalls > 0 && perfDiag.drawCalls < 180, `Expected instanced drawCalls < 180, got ${perfDiag.drawCalls}`);
+    console.log(`Runtime GPU Telemetry: drawCalls=${perfDiag.drawCalls}, fps=${perfDiag.fps}`);
     await standalone.page.screenshot({ path: path.join(screenshotDir, 'desert-canyon-playing.png') });
 
     assert(standalone.consoleErrors.length === 0, 'Standalone console errors');

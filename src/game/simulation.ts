@@ -442,8 +442,12 @@ export class GameSimulation {
         continue;
       }
 
+      const segMinZ = prevZ < p.z ? prevZ : p.z;
+      const segMaxZ = prevZ > p.z ? prevZ : p.z;
+
       for (const gate of this.state.gates) {
         if (gate.broken) continue;
+        if (gate.z + 0.8 < segMinZ || gate.z - 0.8 > segMaxZ) continue;
         if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, gate.x, gate.z, gate.width * 0.55, 0.75)) {
           gate.hp = Math.max(0, gate.hp - p.damage);
           gate.hitFlash = 0.12;
@@ -462,6 +466,7 @@ export class GameSimulation {
 
       for (const mg of this.state.mathGates) {
         if (mg.consumed) continue;
+        if (mg.z + 0.7 < segMinZ || mg.z - 0.7 > segMaxZ) continue;
         if (segmentIntersectsBox(prevX, prevZ, p.x, p.z, mg.x, mg.z, mg.width * 0.5, 0.65)) {
           this.chargeMathGate(mg, p.damage);
           p.alive = false;
@@ -472,6 +477,7 @@ export class GameSimulation {
 
       for (const barrel of this.state.barrels) {
         if (barrel.exploded) continue;
+        if (barrel.z + 1.0 < segMinZ || barrel.z - 1.0 > segMaxZ) continue;
         if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, barrel.x, barrel.z, barrel.radius + 0.32)) {
           barrel.hp = Math.max(0, barrel.hp - p.damage);
           barrel.hitFlash = 0.12;
@@ -486,6 +492,7 @@ export class GameSimulation {
 
       for (const ped of this.state.pedestals) {
         if (ped.broken) continue;
+        if (ped.z + 1.5 < segMinZ || ped.z - 1.5 > segMaxZ) continue;
         if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, ped.x, ped.z, ped.radius + 0.35)) {
           ped.hp = Math.max(0, ped.hp - p.damage);
           ped.hitFlash = 0.12;
@@ -501,6 +508,8 @@ export class GameSimulation {
 
       for (const obs of this.state.obstacles) {
         if (obs.broken) continue;
+        const obsMarginZ = obs.depth * 0.55 + 0.1;
+        if (obs.z + obsMarginZ < segMinZ || obs.z - obsMarginZ > segMaxZ) continue;
         if (
           segmentIntersectsBox(
             prevX,
@@ -535,7 +544,9 @@ export class GameSimulation {
 
       for (const enemy of this.state.enemies) {
         if (enemy.dead) continue;
-        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, enemy.x, enemy.z, enemy.radius + 0.32)) {
+        const eRad = enemy.radius + 0.32;
+        if (enemy.z + eRad < segMinZ || enemy.z - eRad > segMaxZ) continue;
+        if (segmentIntersectsCircle(prevX, prevZ, p.x, p.z, enemy.x, enemy.z, eRad)) {
           this.damageEnemy(enemy, p.damage);
           if (p.splashRadius > 0) {
             for (const other of this.state.enemies) {

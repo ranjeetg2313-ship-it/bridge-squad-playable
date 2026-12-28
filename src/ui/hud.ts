@@ -71,6 +71,16 @@ export class GameHUD {
   private soundBtn: HTMLButtonElement | null = null;
 
   private lastPhase: GamePhase | null = null;
+  private lastHudKey = '';
+  private lastProgressWidth = '';
+  private lastFeverWidth = '';
+  private lastOverdrive = false;
+  private lastComboText = '';
+  private lastComboVisible: boolean | null = null;
+  private lastShowHint: boolean | null = null;
+  private lastPauseVisible: boolean | null = null;
+  private lastModalScore = '';
+  private lastModalBest = '';
 
   constructor(
     root: HTMLElement,
@@ -95,6 +105,9 @@ export class GameHUD {
     this.modalBestLabelEl.textContent = t.best;
     this.pauseBtn.setAttribute('aria-label', t.paused);
     this.lastPhase = null;
+    this.lastHudKey = '';
+    this.lastComboText = '';
+    this.lastShowHint = null;
     this.refreshUpgradeButtons();
     this.refreshToggleLabels();
   }
@@ -111,42 +124,90 @@ export class GameHUD {
     const totalCoinsDisplay =
       this.saveProfile.coins + (state.phase === 'playing' || state.phase === 'paused' ? state.coinsEarned : 0);
 
-    this.stageValueEl.textContent = String(state.stage);
-    this.scoreValueEl.textContent = String(state.score);
-    this.squadValueEl.textContent = `x${state.squadCount}`;
-    this.coinsValueEl.textContent = String(totalCoinsDisplay);
-    this.weaponValueEl.textContent = this.formatWeapon(state);
+    const hudKey = `${state.stage}|${state.score}|${state.squadCount}|${totalCoinsDisplay}|${state.weaponTier}|${state.hasMiniTank ? 1 : 0}`;
+    if (hudKey !== this.lastHudKey) {
+      this.lastHudKey = hudKey;
+      this.stageValueEl.textContent = String(state.stage);
+      this.scoreValueEl.textContent = String(state.score);
+      this.squadValueEl.textContent = `x${state.squadCount}`;
+      this.coinsValueEl.textContent = String(totalCoinsDisplay);
+      this.weaponValueEl.textContent = this.formatWeapon(state);
+    }
 
     const progressPct = Math.max(0, Math.min(100, (-state.squadZ / Math.max(1, state.stageLength)) * 100));
-    this.progressFillEl.style.width = `${progressPct.toFixed(1)}%`;
+    const progressWidth = `${progressPct.toFixed(1)}%`;
+    if (progressWidth !== this.lastProgressWidth) {
+      this.lastProgressWidth = progressWidth;
+      this.progressFillEl.style.width = progressWidth;
+    }
 
-    if (state.overdriveTimer > 0) {
-      this.feverFillEl.classList.add('hud-meter-fill--overdrive');
-      this.feverFillEl.style.width = `${Math.min(100, (state.overdriveTimer / 5.5) * 100).toFixed(1)}%`;
-      this.comboBadgeEl.classList.remove('hidden');
-      this.comboBadgeEl.textContent = this.t.overdrive;
+    const isOverdrive = state.overdriveTimer > 0;
+    if (isOverdrive !== this.lastOverdrive) {
+      this.lastOverdrive = isOverdrive;
+      this.feverFillEl.classList.toggle('hud-meter-fill--overdrive', isOverdrive);
+    }
+
+    if (isOverdrive) {
+      const feverWidth = `${Math.min(100, (state.overdriveTimer / 5.5) * 100).toFixed(1)}%`;
+      if (feverWidth !== this.lastFeverWidth) {
+        this.lastFeverWidth = feverWidth;
+        this.feverFillEl.style.width = feverWidth;
+      }
+      if (this.lastComboVisible !== true) {
+        this.lastComboVisible = true;
+        this.comboBadgeEl.classList.remove('hidden');
+      }
+      if (this.lastComboText !== this.t.overdrive) {
+        this.lastComboText = this.t.overdrive;
+        this.comboBadgeEl.textContent = this.t.overdrive;
+      }
     } else {
-      this.feverFillEl.classList.remove('hud-meter-fill--overdrive');
-      this.feverFillEl.style.width = `${Math.min(100, state.fever).toFixed(1)}%`;
+      const feverWidth = `${Math.min(100, state.fever).toFixed(1)}%`;
+      if (feverWidth !== this.lastFeverWidth) {
+        this.lastFeverWidth = feverWidth;
+        this.feverFillEl.style.width = feverWidth;
+      }
       const showCombo = state.phase === 'playing' && state.comboCount >= 3;
-      this.comboBadgeEl.classList.toggle('hidden', !showCombo);
+      if (showCombo !== this.lastComboVisible) {
+        this.lastComboVisible = showCombo;
+        this.comboBadgeEl.classList.toggle('hidden', !showCombo);
+      }
       if (showCombo) {
-        this.comboBadgeEl.textContent = `COMBO x${state.comboCount}`;
+        const comboText = `COMBO x${state.comboCount}`;
+        if (comboText !== this.lastComboText) {
+          this.lastComboText = comboText;
+          this.comboBadgeEl.textContent = comboText;
+        }
       }
     }
 
     const showHint = state.phase === 'playing' && state.elapsed < 5.0;
-    this.dragHintEl.classList.toggle('hidden', !showHint);
-    this.dragHintEl.textContent = this.t.dragHint;
+    if (showHint !== this.lastShowHint) {
+      this.lastShowHint = showHint;
+      this.dragHintEl.classList.toggle('hidden', !showHint);
+      this.dragHintEl.textContent = this.t.dragHint;
+    }
 
-    this.pauseBtn.style.visibility = state.phase === 'playing' ? 'visible' : 'hidden';
+    const pauseVisible = state.phase === 'playing';
+    if (pauseVisible !== this.lastPauseVisible) {
+      this.lastPauseVisible = pauseVisible;
+      this.pauseBtn.style.visibility = pauseVisible ? 'visible' : 'hidden';
+    }
 
     if (this.lastPhase !== state.phase) {
       this.lastPhase = state.phase;
       this.syncModal(state, effectiveBest);
     } else if (state.phase !== 'playing') {
-      this.modalScoreValEl.textContent = String(state.score);
-      this.modalBestValEl.textContent = String(effectiveBest);
+      const sScore = String(state.score);
+      if (sScore !== this.lastModalScore) {
+        this.lastModalScore = sScore;
+        this.modalScoreValEl.textContent = sScore;
+      }
+      const sBest = String(effectiveBest);
+      if (sBest !== this.lastModalBest) {
+        this.lastModalBest = sBest;
+        this.modalBestValEl.textContent = sBest;
+      }
     }
   }
 
